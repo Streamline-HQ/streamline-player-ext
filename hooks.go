@@ -94,6 +94,7 @@ func libraryHook(r sdk.Request) sdk.Response {
 	if json.Unmarshal(r.Body, &body) != nil {
 		return fail(http.StatusBadRequest, "invalid_request", "Invalid request")
 	}
+	body.Rerun = false
 	body.Full = slices.DeleteFunc(body.Full, func(f string) bool {
 		return f != "movies" && f != "series"
 	})

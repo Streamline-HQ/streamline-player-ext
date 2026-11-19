@@ -270,6 +270,7 @@ const collectBatch = 8
 type engineJobSpec struct {
 	ID, Kind, Path string
 	Paths          []string
+	Rerun          bool
 }
 
 func (j engineJobSpec) body() map[string]any {
@@ -278,6 +279,9 @@ func (j engineJobSpec) body() map[string]any {
 	}
 	if url := callbackURL(engineJobsPath + j.ID); url != "" {
 		m["callback"] = url
+	}
+	if j.Rerun {
+		m["rerun"] = true
 	}
 	if j.Kind == "intro" {
 		m["paths"] = j.Paths

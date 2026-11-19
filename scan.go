@@ -83,6 +83,9 @@ type scanScope struct {
 	Full     []string `json:"full,omitempty"`
 	Movies   []int64  `json:"movies,omitempty"`
 	Episodes []int64  `json:"episodes,omitempty"`
+	// Rerun submits every job again, the engine's finished ones included:
+	// an admin's scan asks for this, a hook never does.
+	Rerun bool `json:"rerun,omitempty"`
 }
 
 func (s scanScope) empty() bool {
@@ -104,6 +107,7 @@ func (s scanScope) merge(o scanScope) scanScope {
 		Full:     union(s.Full, o.Full),
 		Movies:   unionIDs(s.Movies, o.Movies),
 		Episodes: unionIDs(s.Episodes, o.Episodes),
+		Rerun:    s.Rerun || o.Rerun,
 	}.normalized()
 }
 
@@ -120,7 +124,7 @@ func (s scanScope) normalized() scanScope {
 
 func (s scanScope) equal(o scanScope) bool {
 	return slices.Equal(s.Full, o.Full) && slices.Equal(s.Movies, o.Movies) &&
-		slices.Equal(s.Episodes, o.Episodes)
+		slices.Equal(s.Episodes, o.Episodes) && s.Rerun == o.Rerun
 }
 
 // only is the part of the scope that lies in folder.
@@ -455,6 +459,7 @@ func comparePage(st *scanState, q *jobQueue) (last bool, err error) {
 	)
 	changes := scan.Classify(seen, usable)
 
+	rerun := st.scope.Rerun
 	var specs []engineJobSpec
 	changed := map[int64]bool{}
 	var seasonFiles, keptEpisodes []scan.File
@@ -463,7 +468,7 @@ func comparePage(st *scanState, q *jobQueue) (last bool, err error) {
 			continue
 		}
 		changed[c.File.ID] = true
-		specs = append(specs, fileJobs(c.File.Path, stats[c.File.ID])...)
+		specs = append(specs, fileJobs(c.File.Path, stats[c.File.ID], rerun)...)
 		if c.File.EpisodeID != 0 {
 			seasonFiles = append(seasonFiles, c.File)
 		}
@@ -478,8 +483,8 @@ func comparePage(st *scanState, q *jobQueue) (last bool, err error) {
 		if _, known := liveSeen[f.ID]; !known || changed[f.ID] || f.Missing {
 			continue
 		}
-		if q.wants(f.Path) {
-			specs = append(specs, fileJobs(f.Path, stats[f.ID])...)
+		if rerun || q.wants(f.Path) {
+			specs = append(specs, fileJobs(f.Path, stats[f.ID], rerun)...)
 		}
 		if f.EpisodeID != 0 {
 			keptEpisodes = append(keptEpisodes, f)
@@ -489,7 +494,7 @@ func comparePage(st *scanState, q *jobQueue) (last bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	intro, err := seasonJobs(changedSeasons)
+	intro, err := seasonJobs(changedSeasons, rerun)
 	if err != nil {
 		return false, err
 	}
@@ -500,7 +505,7 @@ func comparePage(st *scanState, q *jobQueue) (last bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	lostIntro, err := q.introJobs(keptSeasons)
+	lostIntro, err := q.introJobs(keptSeasons, rerun)
 	if err != nil {
 		return false, err
 	}
@@ -594,12 +599,13 @@ func seenWindow(
 
 // fileJobs are the jobs one file gets: its analysis, subtitle tracks and
 // trickplay sheets.
-func fileJobs(path string, st fileStat) []engineJobSpec {
+func fileJobs(path string, st fileStat, rerun bool) []engineJobSpec {
 	kinds := []string{"analyze", "subtitles", "trickplay"}
 	out := make([]engineJobSpec, len(kinds))
 	for i, k := range kinds {
 		out[i] = engineJobSpec{
 			ID: scan.JobID(k, path, st.size, st.mtimeNs), Kind: k, Path: path,
+			Rerun: rerun,
 		}
 	}
 	return out
@@ -633,8 +639,13 @@ func (q *jobQueue) submit(
 
 // introJobs is the intro job of each season, not looked at yet in this
 // comparison, that has no markers stored and was not checked with its files
-// as they are now.
-func (q *jobQueue) introJobs(seasons []int64) ([]engineJobSpec, error) {
+// as they are now; with rerun, of each season not looked at yet.
+//
+// ponytail: "not looked at yet" lasts one call, so a rerun season whose files
+// fall in pages of several calls is submitted once per call. The engine
+// answers job_exists while the first is still queued, which a long rerun's
+// backlog makes likely; a season_key -> scan started_at record would close it.
+func (q *jobQueue) introJobs(seasons []int64, rerun bool) ([]engineJobSpec, error) {
 	if !q.reachable {
 		return nil, nil
 	}
@@ -644,6 +655,10 @@ func (q *jobQueue) introJobs(seasons []int64) ([]engineJobSpec, error) {
 			continue
 		}
 		q.seasons[s] = true
+		if rerun {
+			bare = append(bare, s)
+			continue
+		}
 		res, err := query(
 			`SELECT 1 FROM markers WHERE season_key = ? LIMIT 1`, seasonKey(s))
 		if err != nil {
@@ -653,9 +668,9 @@ func (q *jobQueue) introJobs(seasons []int64) ([]engineJobSpec, error) {
 			bare = append(bare, s)
 		}
 	}
-	specs, err := seasonJobs(bare)
-	if err != nil {
-		return nil, err
+	specs, err := seasonJobs(bare, rerun)
+	if err != nil || rerun {
+		return specs, err
 	}
 	out := specs[:0]
 	for _, j := range specs {
@@ -695,7 +710,7 @@ func episodeSeasons(files []scan.File) ([]int64, error) {
 
 // seasonJobs is one intro job for each season that has at least two files to
 // compare.
-func seasonJobs(seasons []int64) ([]engineJobSpec, error) {
+func seasonJobs(seasons []int64, rerun bool) ([]engineJobSpec, error) {
 	var out []engineJobSpec
 	for _, season := range seasons {
 		rows, err := query(
@@ -729,6 +744,7 @@ func seasonJobs(seasons []int64) ([]engineJobSpec, error) {
 			Kind:  "intro",
 			Path:  seasonKey(season),
 			Paths: paths,
+			Rerun: rerun,
 		})
 	}
 	return out, nil
@@ -1074,6 +1090,7 @@ func adminScan(c *call) sdk.Response {
 		}
 		scope = scanScope{Full: []string{body.FolderID}}
 	}
+	scope.Rerun = true
 	if err := putSetting(callbackBaseKey, callbackBase); err != nil {
 		return internalError("keeping the address for the engine", err)
 	}

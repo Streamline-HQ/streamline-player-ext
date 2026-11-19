@@ -370,7 +370,7 @@ var _ = Describe("library comparison", Label("e2e"), Ordered, func() {
 	})
 
 	It("leaves a running comparison to the request that holds it", func() {
-		scope := `{"full":["movies"]}`
+		scope := `{"full":["movies"],"rerun":true}`
 		extExec(
 			`INSERT INTO scan_state(id, cursor, scope, started_at, finished_at)
 			VALUES(1, 5, ?, ?, NULL) ON CONFLICT(id) DO UPDATE SET cursor = 5,
@@ -701,7 +701,7 @@ var _ = Describe("library comparison", Label("e2e"), Ordered, func() {
 		}
 	})
 
-	It("checks a season's intro again only while its files went unchecked", func() {
+	It("checks a season's intro while unchecked, and on an admin's scan", func() {
 		seasonID, files := seasonOf(stack.Seeded.Episodes[0])
 		Expect(len(files)).To(BeNumerically(">=", 2))
 		seasonKey := "season:" + strconv.FormatInt(seasonID, 10)
@@ -726,13 +726,13 @@ var _ = Describe("library comparison", Label("e2e"), Ordered, func() {
 		waitScanned()
 		Expect(storedIntros(seasonKey)).To(Equal(want), scanDump)
 
-		By("leaving alone a season checked as it is, where no intro was found")
+		By("checking it again on an admin's scan, though its files are as they were")
 		extExec(`DELETE FROM markers WHERE season_key = ?`, seasonKey)
 		startScan(map[string]string{"folder_id": "series"})
 		status, _ = engineJob(intro)
-		Expect(status).To(Equal(http.StatusNotFound), scanDump)
+		Expect(status).To(Equal(http.StatusOK), scanDump)
 		waitScanned()
-		Expect(storedIntros(seasonKey)).To(BeEmpty())
+		Expect(storedIntros(seasonKey)).To(Equal(want), scanDump)
 	})
 
 	It("queues a replacement and drops the old analysis", func() {
