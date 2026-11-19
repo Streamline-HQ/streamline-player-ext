@@ -117,7 +117,7 @@ jobs:
           CLAUDE_CODE_SCRIPT_CAPS: ${{ github.event_name == 'issues' && '{"edit-issue.sh":3,"comment-issue.sh":1}' || '' }}
           # The CLI trades the GitHub OIDC token in this file through the
           # federation rule; no key is stored.
-          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_ISSUE_FEDERATION_RULE_ID }}
           ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
           ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
           ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
