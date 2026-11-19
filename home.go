@@ -13,6 +13,7 @@ const (
 	featuredMax  = 5
 	arrivalDays  = 14
 	dateSlackDay = 2
+	idleDays     = 30
 )
 
 func init() {
@@ -86,11 +87,11 @@ func getHome(c *call) sdk.Response {
 		}
 	}
 
-	cont, err := continueWatching(c.User.ID)
+	cont, err := continueWatching(c.User.ID, t)
 	if err != nil {
 		return internalError("reading continue watching", err)
 	}
-	fresh, err := newEpisodes(c.User.ID)
+	fresh, err := newEpisodes(c.User.ID, t)
 	if err != nil {
 		return internalError("reading new episodes", err)
 	}
@@ -126,20 +127,25 @@ func getHome(c *call) sdk.Response {
 	})
 }
 
+// activeSince is the oldest watch.updated_at a title can have and still be
+// one the user is following, as the player's Continue watching row decides.
+func activeSince(t time.Time) int64 { return t.AddDate(0, 0, -idleDays).UnixMilli() }
+
 // continueWatching lists the unfinished plays, newest first. A series is
 // decided by its newest play: unfinished, it continues; finished, the next
-// episode with a file the user has not watched is up next.
-func continueWatching(userID uint32) ([]featured, error) {
+// episode with a file the user has not watched is up next. A title last
+// played over idleDays ago is left out.
+func continueWatching(userID uint32, t time.Time) ([]featured, error) {
 	res, err := query(
 		`SELECT f.movie_id, se.series_id, se.number, e.number, w.watched
 		FROM watch w
 		JOIN streamline_video_files f ON f.id = w.media_id
 		LEFT JOIN streamline_episodes e ON e.id = f.episode_id
 		LEFT JOIN streamline_seasons se ON se.id = e.season_id
-		WHERE w.user_id = ? AND (w.watched = 1 AND se.series_id IS NOT NULL
+		WHERE w.user_id = ? AND w.updated_at >= ? AND (w.watched = 1 AND se.series_id IS NOT NULL
 			OR w.watched = 0 AND w.position > 0 AND w.position < ? * w.duration)
 		ORDER BY w.updated_at DESC, w.rowid DESC`,
-		userID, watchedAt,
+		userID, activeSince(t), watchedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -205,8 +211,8 @@ func nextUp(userID uint32, series, season, episode int64) (int64, bool, error) {
 
 // newEpisodes lists the shows the user has watched that gained an episode
 // after their latest watch row for the show, the show with the newest
-// episode first.
-func newEpisodes(userID uint32) ([]featured, error) {
+// episode first. A show last played over idleDays ago is left out.
+func newEpisodes(userID uint32, t time.Time) ([]featured, error) {
 	last, err := query(
 		`SELECT se.series_id, MAX(w.updated_at)
 		FROM watch w
@@ -214,7 +220,8 @@ func newEpisodes(userID uint32) ([]featured, error) {
 		JOIN streamline_episodes e ON e.id = f.episode_id
 		JOIN streamline_seasons se ON se.id = e.season_id
 		WHERE w.user_id = ?
-		GROUP BY se.series_id`, userID,
+		GROUP BY se.series_id
+		HAVING MAX(w.updated_at) >= ?`, userID, activeSince(t),
 	)
 	if err != nil || len(last.Rows) == 0 {
 		return nil, err

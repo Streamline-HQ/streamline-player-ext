@@ -82,13 +82,37 @@ var _ = Describe("home", Label("e2e"), func() {
 		user := stack.NewUser("homeshow")
 		k := stack.SignInApp(user, "home-show-app")
 		episode := firstVideoFile("episode_media_files")
-		seedWatch(user.ID, episode, 0, 0, true, 1000)
+		seedWatch(
+			user.ID,
+			episode,
+			0,
+			0,
+			true,
+			time.Now().AddDate(0, 0, -1).UnixMilli(),
+		)
+		later := stack.Seeded.Episodes[1].OwnerID
+		var added string
+		Expect(stack.Core.QueryRow(
+			`SELECT create_time FROM episodes WHERE id = ?`, later,
+		).Scan(&added)).To(Succeed())
+		_, err := stack.Core.Exec(
+			`UPDATE episodes SET create_time = ? WHERE id = ?`,
+			time.Now().UTC().String(), later,
+		)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			_, err := stack.Core.Exec(
+				`UPDATE episodes SET create_time = ? WHERE id = ?`, added, later,
+			)
+			Expect(err).NotTo(HaveOccurred())
+		})
 
 		var feed homeFeed
 		getJSON("/home", key(k), &feed)
 		Expect(feed.Featured).NotTo(BeEmpty())
 		Expect(feed.Featured[0].Kind).To(Equal("series"))
 		Expect(feed.Featured[0].Reason).To(Equal("new_episodes"))
+		Expect(feed.Featured[0].Episodes).To(Equal([]int64{2}))
 		Expect(feed.Featured[0].Season).NotTo(BeNil())
 		Expect(feed.Featured[0].Episodes).NotTo(BeEmpty())
 	})
@@ -119,6 +143,27 @@ var _ = Describe("home", Label("e2e"), func() {
 		getJSON("/home", key(k), &feed)
 		for _, f := range feed.Featured {
 			Expect(f.Reason).NotTo(Equal("next"))
+		}
+	})
+
+	It("leaves titles last played over 30 days ago out of featured", func() {
+		user := stack.NewUser("homeidle")
+		k := stack.SignInApp(user, "home-idle-app")
+		idle := time.Now().AddDate(0, 0, -31).UnixMilli()
+		seedWatch(
+			user.ID,
+			firstVideoFile("movie_media_files"),
+			500,
+			1000,
+			false,
+			idle,
+		)
+		seedWatch(user.ID, firstVideoFile("episode_media_files"), 0, 0, true, idle)
+
+		var feed homeFeed
+		getJSON("/home", key(k), &feed)
+		for _, f := range feed.Featured {
+			Expect(f.Reason).To(Equal("added"))
 		}
 	})
 
