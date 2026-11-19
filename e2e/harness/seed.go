@@ -52,14 +52,16 @@ func (s *Stack) seed(lib Library, artDir string) error {
 		if id, ok := people[c.ID]; ok {
 			return id, nil
 		}
-		name := c.Name
-		if p, ok := known[c.ID]; ok && p.Name != "" {
-			name = p.Name
+		p := known[c.ID]
+		if p.Name == "" {
+			p.Name = c.Name
 		}
 		now := coreTime(time.Now())
 		res, err := s.Core.Exec(
-			`INSERT INTO persons(create_time, update_time, tmdb_id, tvdb_id, name)
-			VALUES(?, ?, 0, 0, ?)`, now, now, name)
+			`INSERT INTO persons(create_time, update_time, tmdb_id, tvdb_id, name,
+				biography, birthday, place_of_birth, imdb_id)
+			VALUES(?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+			now, now, p.TMDBID, p.Name, p.Biography, p.Birthday, p.PlaceOfBirth, p.IMDBID)
 		if err != nil {
 			return 0, err
 		}

@@ -64,6 +64,14 @@
     }
   ],
   "people": {
-    "adam-scott": {"name": "Adam Scott"}
+    "adam-scott": {"name": "Adam Scott"},
+    "zendaya": {
+      "name": "Zendaya",
+      "biography": "American actress and singer.",
+      "birthday": "1996-09-01",
+      "place_of_birth": "Oakland, California, USA",
+      "tmdb_id": 505710,
+      "imdb_id": "nm3918035"
+    }
   }
 }

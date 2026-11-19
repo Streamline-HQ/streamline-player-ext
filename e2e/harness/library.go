@@ -66,7 +66,12 @@ type Episode struct {
 }
 
 type Person struct {
-	Name string `json:"name"`
+	Name         string `json:"name"`
+	Biography    string `json:"biography"`
+	Birthday     string `json:"birthday"`
+	PlaceOfBirth string `json:"place_of_birth"`
+	TMDBID       int64  `json:"tmdb_id"`
+	IMDBID       string `json:"imdb_id"`
 }
 
 // LoadLibrary reads a seed file.

@@ -372,10 +372,15 @@ var _ = Describe("library reads", Label("e2e"), Ordered, func() {
 		zendaya := dune.Cast[1].ID
 
 		var p struct {
-			ID         string `json:"id"`
-			Name       string `json:"name"`
-			Department string `json:"department"`
-			Credits    []struct {
+			ID           string `json:"id"`
+			Name         string `json:"name"`
+			Department   string `json:"department"`
+			Biography    string `json:"biography"`
+			Birthday     string `json:"birthday"`
+			PlaceOfBirth string `json:"place_of_birth"`
+			TMDBID       int64  `json:"tmdb_id"`
+			IMDBID       string `json:"imdb_id"`
+			Credits      []struct {
 				Kind      string `json:"kind"`
 				ID        int64  `json:"id"`
 				Title     string `json:"title"`
@@ -392,6 +397,11 @@ var _ = Describe("library reads", Label("e2e"), Ordered, func() {
 		Expect(p.ID).To(Equal(zendaya))
 		Expect(p.Name).To(Equal("Zendaya"))
 		Expect(p.Department).To(Equal("Acting"))
+		Expect(p.Biography).To(Equal("American actress and singer."))
+		Expect(p.Birthday).To(Equal("1996-09-01"))
+		Expect(p.PlaceOfBirth).To(Equal("Oakland, California, USA"))
+		Expect(p.TMDBID).To(Equal(int64(505710)))
+		Expect(p.IMDBID).To(Equal("nm3918035"))
 		Expect(p.Credits).To(HaveLen(2))
 		characters := map[string]string{}
 		for _, c := range p.Credits {

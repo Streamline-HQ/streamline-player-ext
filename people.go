@@ -29,12 +29,18 @@ type knownFor struct {
 	ID    int64  `json:"id"`
 }
 
+// The details are "" (0 for tmdb_id) until the server has fetched them from the provider.
 type person struct {
-	ID         string         `json:"id"`
-	Name       string         `json:"name"`
-	Department string         `json:"department"`
-	Credits    []personCredit `json:"credits"`
-	KnownFor   []knownFor     `json:"known_for"`
+	ID           string         `json:"id"`
+	Name         string         `json:"name"`
+	Department   string         `json:"department"`
+	Biography    string         `json:"biography"`
+	Birthday     string         `json:"birthday"`
+	PlaceOfBirth string         `json:"place_of_birth"`
+	TMDBID       int64          `json:"tmdb_id"`
+	IMDBID       string         `json:"imdb_id"`
+	Credits      []personCredit `json:"credits"`
+	KnownFor     []knownFor     `json:"known_for"`
 }
 
 func getPerson(c *call) sdk.Response {
@@ -43,7 +49,8 @@ func getPerson(c *call) sdk.Response {
 		return libraryNotFound()
 	}
 	res, err := query(
-		`SELECT id, name, known_for FROM streamline_people WHERE id = ?`, id)
+		`SELECT id, name, known_for, biography, birthday, place_of_birth, tmdb_id, imdb_id
+		FROM streamline_people WHERE id = ?`, id)
 	if err != nil {
 		return libraryFailed(err)
 	}
@@ -53,6 +60,8 @@ func getPerson(c *call) sdk.Response {
 	r := row(res.Rows[0])
 	p := person{
 		ID: strconv.FormatInt(id, 10), Name: r.str(1), Department: r.str(2),
+		Biography: r.str(3), Birthday: r.str(4), PlaceOfBirth: r.str(5),
+		TMDBID: r.int(6), IMDBID: r.str(7),
 		Credits: []personCredit{}, KnownFor: []knownFor{},
 	}
 	if p.Department == "" {
