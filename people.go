@@ -50,7 +50,9 @@ func getPerson(c *call) sdk.Response {
 	}
 	res, err := query(
 		`SELECT id, name, known_for, biography, birthday, place_of_birth, tmdb_id, imdb_id
-		FROM streamline_people WHERE id = ?`, id)
+		FROM streamline_people WHERE id = ?`,
+		id,
+	)
 	if err != nil {
 		return libraryFailed(err)
 	}

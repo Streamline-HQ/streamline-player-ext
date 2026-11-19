@@ -61,7 +61,15 @@ func (s *Stack) seed(lib Library, artDir string) error {
 			`INSERT INTO persons(create_time, update_time, tmdb_id, tvdb_id, name,
 				biography, birthday, place_of_birth, imdb_id)
 			VALUES(?, ?, ?, 0, ?, ?, ?, ?, ?)`,
-			now, now, p.TMDBID, p.Name, p.Biography, p.Birthday, p.PlaceOfBirth, p.IMDBID)
+			now,
+			now,
+			p.TMDBID,
+			p.Name,
+			p.Biography,
+			p.Birthday,
+			p.PlaceOfBirth,
+			p.IMDBID,
+		)
 		if err != nil {
 			return 0, err
 		}
