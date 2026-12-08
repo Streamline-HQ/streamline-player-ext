@@ -17,6 +17,15 @@
 	"postUpdateOptions": [
 		"gomodTidy"
 	],
+	"gitIgnoredAuthors": [
+		"41898282+github-actions[bot]@users.noreply.github.com"
+	],
+	"nix": {
+		"enabled": true,
+		"lockFileMaintenance": {
+			"enabled": true
+		}
+	},
 	"customManagers": [
 		{
 			"customType": "regex",
@@ -111,11 +120,12 @@
 			"dependencyDashboardApproval": true
 		},
 		{
-			"description": "The SDK comes from a sibling Streamline checkout through a replace; there is nothing to bump.",
+			"description": "The SDK is pinned to the Streamline commit whose extension contract this module is built for. Moving it is a decision: a PR of its own, opened from the dashboard. After the go modules group on purpose — the later rule wins.",
 			"matchPackageNames": [
 				"github.com/datahearth/streamline/extensions/sdk"
 			],
-			"enabled": false
+			"groupName": "streamline sdk",
+			"dependencyDashboardApproval": true
 		}
 	],
 	"vulnerabilityAlerts": {
