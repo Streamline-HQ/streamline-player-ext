@@ -1,6 +1,6 @@
 module github.com/streamline-hq/streamline-player-ext
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/datahearth/streamline/extensions/sdk v0.0.0-20261117192835-aa71014eabaf
