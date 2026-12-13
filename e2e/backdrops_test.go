@@ -87,6 +87,9 @@ var _ = Describe("backdrops", Label("e2e"), Ordered, func() {
 		)
 		backed.Providers.SetSeries(1, 77,
 			harness.ProviderImage{Name: "show.jpg", Score: 5})
+		backed.Providers.SetEpisodes(1,
+			harness.ProviderEpisode{Season: 1, Number: 1, Name: "pilot.jpg"},
+			harness.ProviderEpisode{Season: 1, Number: 2})
 		status, raw, err := backed.Call(
 			http.MethodPost, "/admin/library/scan", key(backed.AdminKey),
 			map[string]string{},
@@ -99,6 +102,25 @@ var _ = Describe("backdrops", Label("e2e"), Ordered, func() {
 		Eventually(missingAt("movies", 2), time.Minute, 250*time.Millisecond).
 			Should(BeNumerically(">", 0), "neither provider knows the title")
 		Expect(served("movies", 2)()).To(BeEmpty())
+	})
+
+	It("gives an episode a picture of its own, or its series' backdrop", func() {
+		shows("episodes", 1, "pilot.jpg")
+		Eventually(served("episodes", 2), time.Minute, 250*time.Millisecond).
+			Should(HavePrefix("\xff\xd8"), "a JPEG the engine made")
+		Expect(served("episodes", 3)()).To(Equal(harness.ImageBody("show.jpg")),
+			"an episode with no file has no frame")
+		Expect(served("episodes", 99)()).To(BeEmpty())
+	})
+
+	It("fetches an episode's picture once TVDB has one", func() {
+		backed.Providers.SetEpisodes(1,
+			harness.ProviderEpisode{Season: 1, Number: 1, Name: "pilot.jpg"},
+			harness.ProviderEpisode{Season: 1, Number: 2, Name: "second.jpg"})
+		core(http.MethodPatch, "/api/v1/series/1", map[string]any{
+			"monitored": false,
+		})
+		shows("episodes", 2, "second.jpg")
 	})
 
 	It("fetches a title's backdrop when Streamline says it changed", func() {

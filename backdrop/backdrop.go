@@ -1,9 +1,10 @@
 // Package backdrop reads what TMDB and TVDB answer about a title's backdrops
-// and picks one. It does no I/O, so it is tested natively.
+// and an episode's picture, and picks one. It does no I/O, so it is tested natively.
 package backdrop
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -99,6 +100,44 @@ func TVDBToken(raw []byte) (string, error) {
 	}
 	err := json.Unmarshal(raw, &body)
 	return body.Data.Token, err
+}
+
+// EpisodeKey is an episode's place in its series, in TVDB's default order,
+// which is the one Streamline numbers episodes by.
+type EpisodeKey struct{ Season, Number int64 }
+
+// TVDBEpisodeImages reads one page of /v4/series/{id}/episodes/default into
+// images, the picture of each episode that has one, and says whether another
+// page follows. imageBase is TVDB's image host, for a picture named by its
+// path alone.
+func TVDBEpisodeImages(
+	raw []byte, imageBase string, images map[EpisodeKey]string,
+) (more bool, err error) {
+	var body struct {
+		Data struct {
+			Episodes []struct {
+				Season int64  `json:"seasonNumber"`
+				Number int64  `json:"number"`
+				Image  string `json:"image"`
+			} `json:"episodes"`
+		} `json:"data"`
+		Links struct {
+			Next *string `json:"next"`
+		} `json:"links"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return false, err
+	}
+	for _, e := range body.Data.Episodes {
+		switch {
+		case e.Image == "":
+		case strings.HasPrefix(e.Image, "/"):
+			images[EpisodeKey{e.Season, e.Number}] = imageBase + e.Image
+		default:
+			images[EpisodeKey{e.Season, e.Number}] = e.Image
+		}
+	}
+	return body.Links.Next != nil && *body.Links.Next != "", nil
 }
 
 // TVDBImages reads /v4/series/{id}/artworks?type=3 (backgrounds).

@@ -85,4 +85,27 @@ var _ = Describe("provider answers", Label("unit"), func() {
 			{URL: "https://art.example/2.jpg", Textless: true, Score: 1},
 		}))
 	})
+
+	It("reads TVDB's episode pictures a page at a time", func() {
+		images := map[backdrop.EpisodeKey]string{}
+		more, err := backdrop.TVDBEpisodeImages([]byte(`{"data": {"episodes": [
+			{"seasonNumber": 1, "number": 1, "image": "https://art.example/1.jpg"},
+			{"seasonNumber": 1, "number": 2, "image": "/banners/2.jpg"},
+			{"seasonNumber": 1, "number": 3, "image": null}
+		]}, "links": {"next": "https://api.example/?page=1"}}`),
+			"https://art.example", images)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(more).To(BeTrue())
+
+		more, err = backdrop.TVDBEpisodeImages([]byte(`{"data": {"episodes": [
+			{"seasonNumber": 2, "number": 1, "image": "https://art.example/4.jpg"}
+		]}, "links": {"next": null}}`), "https://art.example", images)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(more).To(BeFalse())
+		Expect(images).To(Equal(map[backdrop.EpisodeKey]string{
+			{Season: 1, Number: 1}: "https://art.example/1.jpg",
+			{Season: 1, Number: 2}: "https://art.example/banners/2.jpg",
+			{Season: 2, Number: 1}: "https://art.example/4.jpg",
+		}))
+	})
 })

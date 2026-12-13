@@ -37,12 +37,21 @@ type Providers struct {
 	found  map[int]int
 	tv     map[int][]ProviderImage
 	tvdb   map[int][]ProviderImage
+	shot   map[int][]ProviderEpisode
+}
+
+// ProviderEpisode is one episode TVDB lists for a series. An empty Name is
+// an episode it has no picture of.
+type ProviderEpisode struct {
+	Season, Number int
+	Name           string
 }
 
 func newProviders() *Providers {
 	p := &Providers{
 		movies: map[int][]ProviderImage{}, found: map[int]int{},
 		tv: map[int][]ProviderImage{}, tvdb: map[int][]ProviderImage{},
+		shot: map[int][]ProviderEpisode{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /3/movie/{id}/images", p.tmdbImages(p.movies))
@@ -50,6 +59,7 @@ func newProviders() *Providers {
 	mux.HandleFunc("GET /3/find/{id}", p.find)
 	mux.HandleFunc("POST /v4/login", p.login)
 	mux.HandleFunc("GET /v4/series/{id}/artworks", p.artworks)
+	mux.HandleFunc("GET /v4/series/{id}/episodes/default", p.episodes)
 	image := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/jpeg")
 		//nolint:gosec // served as image/jpeg to the extension, never to a browser
@@ -86,6 +96,13 @@ func (p *Providers) SetTVDB(tvdbID int, images ...ProviderImage) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.tvdb[tvdbID] = images
+}
+
+// SetEpisodes is the episodes TVDB lists for a series.
+func (p *Providers) SetEpisodes(tvdbID int, episodes ...ProviderEpisode) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.shot[tvdbID] = episodes
 }
 
 func bearer(r *http.Request, want string) bool {
@@ -181,6 +198,35 @@ func (p *Providers) artworks(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	answer(w, map[string]any{"data": map[string]any{"artworks": artworks}})
+}
+
+func (p *Providers) episodes(w http.ResponseWriter, r *http.Request) {
+	if !bearer(r, tvdbToken) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	id, _ := strconv.Atoi(r.PathValue("id"))
+	p.mu.Lock()
+	listed, ok := p.shot[id]
+	p.mu.Unlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	episodes := []map[string]any{}
+	for _, e := range listed {
+		var image any
+		if e.Name != "" {
+			image = p.URL + "/art/" + e.Name
+		}
+		episodes = append(episodes, map[string]any{
+			"seasonNumber": e.Season, "number": e.Number, "image": image,
+		})
+	}
+	answer(w, map[string]any{
+		"data":  map[string]any{"episodes": episodes},
+		"links": map[string]any{"next": nil},
+	})
 }
 
 func (p *Providers) host() string { return strings.TrimPrefix(p.URL, "http://") }

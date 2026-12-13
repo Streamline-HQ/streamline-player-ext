@@ -37,20 +37,37 @@ const (
 	tmdbURLKey      = "backdrops.tmdb_url"
 	tmdbImageURLKey = "backdrops.tmdb_image_url"
 	tvdbURLKey      = "backdrops.tvdb_url"
+	tvdbArtURL      = "https://artworks.thetvdb.com"
 
 	storeFolder   = "store"
 	backdropFile  = "backdrop.jpg"
 	backdropsPage = 50
+	// A page lists 500 episodes; past this a series is answering in a loop.
+	tvdbEpisodePages = 40
+	// An episode's backdrop is a picture of that episode. Only TVDB lists
+	// them by the numbers Streamline knows an episode by.
+	episodeKind = "episodes"
 	// The providers allow more; this keeps a first scan from looking like a
 	// burst to them.
 	providerInterval = time.Second / 4
 )
 
-// backdropKinds are the contract's kinds that have a backdrop, with the view
-// and the provider id each one carries.
-var backdropKinds = []struct{ kind, view, providerID string }{
-	{"movies", "streamline_movies", "tmdb_id"},
-	{"series", "streamline_series", "tvdb_id"},
+// backdropKinds are the contract's kinds that have a backdrop: the rows of
+// each, named t, the provider id they carry and, for an episode, its place in
+// the series. due narrows the rows a backdrop is fetched for.
+var backdropKinds = []struct{ kind, from, providerID, season, number, due string }{
+	{"movies", "streamline_movies t", "t.tmdb_id", "0", "0", ""},
+	{"series", "streamline_series t", "t.tvdb_id", "0", "0", ""},
+	{
+		episodeKind,
+		`streamline_episodes t
+			JOIN streamline_seasons se ON se.id = t.season_id
+			JOIN streamline_series sr ON sr.id = se.series_id`,
+		"sr.tvdb_id", "se.number", "t.number",
+		// The player lists only the episodes it can play.
+		`AND EXISTS (SELECT 1 FROM streamline_video_files f
+			WHERE f.episode_id = t.id AND f.missing = 0)`,
+	},
 }
 
 func providerURL(key, fallback string) string {
@@ -97,6 +114,18 @@ func refreshBackdrops(kind string, ids []int64) {
 	); err != nil {
 		logFailure("marking backdrops to fetch again", err)
 	}
+	if kind != "series" {
+		return
+	}
+	if err := exec(
+		`UPDATE backdrops SET fetched_at = NULL, missing_at = NULL, failures = 0
+		WHERE kind = '`+episodeKind+`' AND id IN (
+			SELECT e.id FROM streamline_episodes e
+			JOIN streamline_seasons se ON se.id = e.season_id
+			WHERE se.series_id IN (`+placeholders(len(ids))+`))`, args[1:]...,
+	); err != nil {
+		logFailure("marking episode backdrops to fetch again", err)
+	}
 }
 
 // dropOrphanBackdrops forgets the backdrops of titles that left Streamline.
@@ -106,7 +135,7 @@ func dropOrphanBackdrops(store sdk.Folder) error {
 	for _, k := range backdropKinds {
 		res, err := query(
 			`SELECT id FROM backdrops b WHERE kind = ? AND NOT EXISTS (
-				SELECT 1 FROM `+k.view+` t WHERE t.id = b.id)`, k.kind)
+				SELECT 1 FROM `+k.from+` WHERE t.id = b.id)`, k.kind)
 		if err != nil {
 			return err
 		}
@@ -133,6 +162,8 @@ func removeBackdrop(store sdk.Folder, kind string, id int64) {
 type backdropTitle struct {
 	id, providerID, failures int64
 	source                   string
+	// season and number place an episode in its series; 0 for a title.
+	season, number int64
 }
 
 // fetchBackdrops brings every title's backdrop up to date until deadline, and
@@ -153,18 +184,21 @@ func fetchBackdrops(deadline time.Time) (done bool, err error) {
 		return false, err
 	}
 	defer releaseScan()
-	p := &providers{}
+	p := &providers{stills: map[int64]stillList{}}
 	retry := false
 	for _, k := range backdropKinds {
+		if k.kind == episodeKind && fileSecrets[tvdbSecretName] == "" {
+			continue
+		}
 		var cursor int64
 		for {
 			res, err := query(
-				`SELECT t.id, ifnull(t.`+k.providerID+`, 0), ifnull(b.failures, 0),
-					ifnull(b.source, '')
-				FROM `+k.view+` t
+				`SELECT t.id, ifnull(`+k.providerID+`, 0), ifnull(b.failures, 0),
+					ifnull(b.source, ''), `+k.season+`, `+k.number+`
+				FROM `+k.from+`
 				LEFT JOIN backdrops b ON b.kind = ? AND b.id = t.id
 				WHERE t.id > ? AND (b.id IS NULL OR (b.fetched_at IS NULL
-					AND (b.missing_at IS NULL OR b.missing_at < ?)))
+					AND (b.missing_at IS NULL OR b.missing_at < ?))) `+k.due+`
 				ORDER BY t.id LIMIT ?`,
 				k.kind, cursor, now().Add(-backdrop.Recheck).Unix(), backdropsPage)
 			if err != nil {
@@ -174,6 +208,7 @@ func fetchBackdrops(deadline time.Time) (done bool, err error) {
 				t := backdropTitle{
 					id: row(r).int(0), providerID: row(r).int(1),
 					failures: row(r).int(2), source: row(r).str(3),
+					season: row(r).int(4), number: row(r).int(5),
 				}
 				cursor = t.id
 				if !now().Before(deadline) {
@@ -200,17 +235,26 @@ func fetchBackdrops(deadline time.Time) (done bool, err error) {
 
 var errStoreWrite = errors.New("writing to the store folder")
 
-// providers is one call's dealings with TMDB and TVDB: the pace, and the TVDB
-// token, which a login gives.
+// providers is one call's dealings with TMDB and TVDB: the pace, the TVDB
+// token, which a login gives, and the episode pictures of each series asked
+// about, which TVDB lists a series at a time.
 type providers struct {
 	last      time.Time
 	tvdbToken string
+	stills    map[int64]stillList
+}
+
+// stillList is what TVDB answered about a series' episodes. A failure is
+// kept too: every episode of the series would run into it again.
+type stillList struct {
+	images map[backdrop.EpisodeKey]string
+	err    error
 }
 
 // bring fetches one title's backdrop and records how it went. The error is a
 // provider's, or errStoreWrite.
 func (p *providers) bring(store sdk.Folder, kind string, t backdropTitle) error {
-	img, found, err := p.choose(kind, t.providerID)
+	img, found, err := p.choose(kind, t)
 	if err != nil {
 		return errors.Join(err, recordBackdrop(kind, t, backdropFailed))
 	}
@@ -280,12 +324,23 @@ func recordBackdrop(kind string, t backdropTitle, o backdropOutcome) error {
 // choose asks the providers for a title's backdrop. found is false when none
 // of them has one.
 func (p *providers) choose(
-	kind string, providerID int64,
+	kind string, t backdropTitle,
 ) (img backdrop.Image, found bool, err error) {
-	if providerID == 0 {
+	if t.providerID == 0 {
 		return backdrop.Image{}, false, nil
 	}
-	id := strconv.FormatInt(providerID, 10)
+	id := strconv.FormatInt(t.providerID, 10)
+	if kind == episodeKind {
+		list, listed := p.stills[t.providerID]
+		if !listed {
+			list.images, list.err = p.tvdbEpisodes(id)
+			p.stills[t.providerID] = list
+		}
+		url, found := list.images[backdrop.EpisodeKey{
+			Season: t.season, Number: t.number,
+		}]
+		return backdrop.Image{URL: url}, found, list.err
+	}
 	if kind == "movies" {
 		return p.tmdbImages("/3/movie/" + id + "/images")
 	}
@@ -328,30 +383,10 @@ func (p *providers) tmdb(path string) ([]byte, error) {
 }
 
 func (p *providers) tvdbImages(seriesID string) (backdrop.Image, bool, error) {
-	key := fileSecrets[tvdbSecretName]
-	if key == "" {
+	if fileSecrets[tvdbSecretName] == "" {
 		return backdrop.Image{}, false, nil
 	}
-	if p.tvdbToken == "" {
-		body, err := json.Marshal(map[string]string{"apikey": key})
-		if err != nil {
-			return backdrop.Image{}, false, err
-		}
-		raw, err := p.fetch(sdk.FetchRequest{
-			Method:  http.MethodPost,
-			URL:     tvdbURL() + "/v4/login",
-			Headers: map[string][]string{"Content-Type": {"application/json"}},
-			Body:    body,
-		})
-		if err != nil {
-			return backdrop.Image{}, false, err
-		}
-		if p.tvdbToken, err = backdrop.TVDBToken(raw); err != nil {
-			return backdrop.Image{}, false, err
-		}
-	}
-	raw, err := p.get(
-		tvdbURL()+"/v4/series/"+seriesID+"/artworks?type=3", p.tvdbToken)
+	raw, err := p.tvdb("/v4/series/" + seriesID + "/artworks?type=3")
 	if errors.Is(err, errNoRecord) {
 		return backdrop.Image{}, false, nil
 	}
@@ -364,6 +399,56 @@ func (p *providers) tvdbImages(seriesID string) (backdrop.Image, bool, error) {
 	}
 	img, found := backdrop.Pick(images)
 	return img, found, nil
+}
+
+// tvdbEpisodes is the picture of every episode of a series that TVDB has one
+// for. A series it does not know has none.
+func (p *providers) tvdbEpisodes(
+	seriesID string,
+) (map[backdrop.EpisodeKey]string, error) {
+	images := map[backdrop.EpisodeKey]string{}
+	for page := range tvdbEpisodePages {
+		raw, err := p.tvdb("/v4/series/" + seriesID +
+			"/episodes/default?page=" + strconv.Itoa(page))
+		if errors.Is(err, errNoRecord) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		more, err := backdrop.TVDBEpisodeImages(raw, tvdbArtURL, images)
+		if err != nil {
+			return nil, err
+		}
+		if !more {
+			break
+		}
+	}
+	return images, nil
+}
+
+// tvdb asks TVDB, logging in first when this call has no token yet.
+func (p *providers) tvdb(path string) ([]byte, error) {
+	if p.tvdbToken == "" {
+		body, err := json.Marshal(
+			map[string]string{"apikey": fileSecrets[tvdbSecretName]})
+		if err != nil {
+			return nil, err
+		}
+		raw, err := p.fetch(sdk.FetchRequest{
+			Method:  http.MethodPost,
+			URL:     tvdbURL() + "/v4/login",
+			Headers: map[string][]string{"Content-Type": {"application/json"}},
+			Body:    body,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if p.tvdbToken, err = backdrop.TVDBToken(raw); err != nil {
+			return nil, err
+		}
+	}
+	return p.get(tvdbURL()+path, p.tvdbToken)
 }
 
 // errNoRecord is a provider's 404: it does not know the title.
