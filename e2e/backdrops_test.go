@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -148,6 +149,27 @@ var _ = Describe("backdrops", Label("e2e"), Ordered, func() {
 			"monitored": false,
 		})
 		shows("series", 1, "tvdb-bare.jpg")
+	})
+
+	It("fetches again the backdrops whose files left the store", func() {
+		kept := filepath.Join(
+			backed.DataDir, "extensions", harness.ExtensionName, "store",
+			"backdrops")
+		Expect(filepath.Join(kept, "movies", "1.jpg")).To(BeAnExistingFile())
+		Expect(os.RemoveAll(kept)).To(Succeed())
+		Expect(served("movies", 1)()).To(BeEmpty())
+
+		status, raw, err := backed.Call(
+			http.MethodPost, "/admin/library/scan", key(backed.AdminKey),
+			map[string]string{},
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status).To(Equal(http.StatusAccepted), string(raw))
+
+		shows("movies", 1, "dune-new.jpg")
+		shows("movies", 2, "furiosa.jpg")
+		shows("series", 1, "tvdb-bare.jpg")
+		shows("episodes", 1, "pilot.jpg")
 	})
 
 	It("forgets the backdrop of a title that left Streamline", func() {

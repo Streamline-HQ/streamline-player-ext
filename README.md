@@ -82,6 +82,7 @@ extensions:
 - A library scan fetches the backdrop of every title that has none, and Streamline's `library` hook brings one title's up to date when it is added, refreshed or deleted. Nothing is fetched when an app asks.
 - A file is around 250 KB (the `w1280` rendition), kept in the `store` folder under `backdrops/`. Once the folder holds `store_bytes`, fetching stops with an error in Streamline's log.
 - With a `tvdb` secret, every episode that has a file gets TVDB's picture of it too, under `backdrops/episodes/`: count them in `store_bytes`. An episode TVDB has no picture of is served the frame the engine's trickplay job took of its file, and its series' backdrop until that job has run. A file whose trickplay job ran on an engine that took no frame yet has none until a scan runs its jobs again.
+- A backdrop whose file is no longer in the `store` folder is fetched again by the next scan or `library` hook, so a backup can leave the folder out and it can be emptied to reclaim space.
 - A title no provider has a backdrop for, or that failed three times in a row, is tried again by a scan a week later, or when Streamline refreshes its metadata.
 - With a `tmdb` secret, a TMDB host missing from `hosts` keeps the extension from starting, with the reason on the Extensions page. Upgrading from a version without backdrops asks for the grants to be approved again, as the manifest now lists `store`.
 

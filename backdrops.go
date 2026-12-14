@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/datahearth/streamline/extensions/sdk"
@@ -152,6 +153,58 @@ func dropOrphanBackdrops(store sdk.Folder) error {
 	return nil
 }
 
+// requeueLostBackdrops marks as still to fetch every backdrop whose file is
+// not in the store: a backup or a volume copy may leave the store out, and
+// the folder may be emptied by hand.
+func requeueLostBackdrops(store sdk.Folder) error {
+	for _, k := range backdropKinds {
+		dir := path.Dir(backdropPath(store.GuestPath, k.kind, 0))
+		entries, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			// A folder that cannot be listed says nothing about its files.
+			logFailure("listing the kept backdrops", err)
+			continue
+		}
+		kept := make(map[int64]bool, len(entries))
+		for _, e := range entries {
+			name, ok := strings.CutSuffix(e.Name(), ".jpg")
+			if id, err := strconv.ParseInt(name, 10, 64); ok && err == nil {
+				kept[id] = true
+			}
+		}
+		var cursor int64
+		for {
+			res, err := query(
+				`SELECT id FROM backdrops WHERE kind = ? AND id > ?
+					AND fetched_at IS NOT NULL ORDER BY id LIMIT ?`,
+				k.kind, cursor, pageSize)
+			if err != nil {
+				return err
+			}
+			lost := []any{k.kind}
+			for _, r := range res.Rows {
+				cursor = row(r).int(0)
+				if !kept[cursor] {
+					lost = append(lost, cursor)
+				}
+			}
+			if len(lost) > 1 {
+				if err := exec(
+					`UPDATE backdrops SET fetched_at = NULL, failures = 0
+					WHERE kind = ? AND id IN (`+placeholders(len(lost)-1)+`)`,
+					lost...,
+				); err != nil {
+					return err
+				}
+			}
+			if len(res.Rows) < pageSize {
+				break
+			}
+		}
+	}
+	return nil
+}
+
 func removeBackdrop(store sdk.Folder, kind string, id int64) {
 	err := os.Remove(backdropPath(store.GuestPath, kind, id))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -184,6 +237,9 @@ func fetchBackdrops(deadline time.Time) (done bool, err error) {
 		return false, err
 	}
 	defer releaseScan()
+	if err := requeueLostBackdrops(store); err != nil {
+		return false, err
+	}
 	p := &providers{stills: map[int64]stillList{}}
 	retry := false
 	for _, k := range backdropKinds {
