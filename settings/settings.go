@@ -52,11 +52,13 @@ var table = []key{
 	{"player.origins", OwnerPlayer, "", origins, false},
 	{"player.app_links", OwnerPlayer, "", appLinks, false},
 	{"network.home", OwnerPlayer, "", cidrs, false},
+	{"markers.theintrodb", OwnerPlayer, "", boolean, false},
 	// Where the backdrop providers are reached, for a stack that stands in
 	// for them. Unset, they are the providers' own addresses.
 	{"backdrops.tmdb_url", OwnerPlayer, "", baseURL, true},
 	{"backdrops.tmdb_image_url", OwnerPlayer, "", baseURL, true},
 	{"backdrops.tvdb_url", OwnerPlayer, "", baseURL, true},
+	{"markers.theintrodb_url", OwnerPlayer, "", baseURL, true},
 }
 
 var hwAccel = []string{"auto", "none", "vaapi"}

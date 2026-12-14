@@ -2,8 +2,10 @@ package harness
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,7 +28,7 @@ type ProviderImage struct {
 // ImageBody is what the providers serve as the image of that name.
 func ImageBody(name string) string { return "image:" + name }
 
-// Providers stands in for TMDB and TVDB, on one address. A title it was told
+// Providers stands in for TMDB, TVDB and TheIntroDB, on one address. A title it was told
 // nothing about is a 404, as it is for them.
 type Providers struct {
 	URL string
@@ -38,6 +40,8 @@ type Providers struct {
 	tv     map[int][]ProviderImage
 	tvdb   map[int][]ProviderImage
 	shot   map[int][]ProviderEpisode
+	intro  map[string]string
+	asked  []string
 }
 
 // ProviderEpisode is one episode TVDB lists for a series. An empty Name is
@@ -47,11 +51,13 @@ type ProviderEpisode struct {
 	Name           string
 }
 
-func newProviders() *Providers {
+// introDB is TheIntroDB's answer to each query, given as its encoded
+// parameters ("tmdb_id=1").
+func newProviders(introDB map[string]string) *Providers {
 	p := &Providers{
 		movies: map[int][]ProviderImage{}, found: map[int]int{},
 		tv: map[int][]ProviderImage{}, tvdb: map[int][]ProviderImage{},
-		shot: map[int][]ProviderEpisode{},
+		shot: map[int][]ProviderEpisode{}, intro: maps.Clone(introDB),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /3/movie/{id}/images", p.tmdbImages(p.movies))
@@ -60,6 +66,7 @@ func newProviders() *Providers {
 	mux.HandleFunc("POST /v4/login", p.login)
 	mux.HandleFunc("GET /v4/series/{id}/artworks", p.artworks)
 	mux.HandleFunc("GET /v4/series/{id}/episodes/default", p.episodes)
+	mux.HandleFunc("GET /v4/media", p.media)
 	image := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/jpeg")
 		//nolint:gosec // served as image/jpeg to the extension, never to a browser
@@ -89,6 +96,26 @@ func (p *Providers) SetSeries(tvdbID, tmdbID int, images ...ProviderImage) {
 		p.found[tvdbID] = tmdbID
 		p.tv[tmdbID] = images
 	}
+}
+
+// IntroDBAsked is every query TheIntroDB was sent, in order.
+func (p *Providers) IntroDBAsked() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.asked)
+}
+
+func (p *Providers) media(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	body, ok := p.intro[r.URL.Query().Encode()]
+	p.asked = append(p.asked, r.URL.Query().Encode())
+	p.mu.Unlock()
+	if !ok {
+		http.Error(w, `{"code":"episode_not_found"}`, http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(body))
 }
 
 // SetTVDB is what TVDB lists for a series.

@@ -43,6 +43,7 @@ var _ = g.Describe("setting validation", g.Label("unit"), func() {
 		g.Entry("a device", "transcoding.hw_device", "/dev/dri/renderD128"),
 		g.Entry("tonemap", "stream.tonemap", false),
 		g.Entry("a live limit", "stream.max_live", float64(4)),
+		g.Entry("TheIntroDB on", "markers.theintrodb", true),
 	)
 
 	g.DescribeTable(
@@ -88,6 +89,7 @@ var _ = g.Describe("setting validation", g.Label("unit"), func() {
 		g.Entry("an unknown hardware mode", "transcoding.hw_accel", "magic"),
 		g.Entry("an empty device", "transcoding.hw_device", ""),
 		g.Entry("tonemap as text", "stream.tonemap", "yes"),
+		g.Entry("TheIntroDB as text", "markers.theintrodb", "on"),
 		g.Entry("a live limit of zero", "stream.max_live", float64(0)),
 		g.Entry("a fractional live limit", "stream.max_live", 2.5),
 		g.Entry("a live limit above eight", "stream.max_live", float64(9)),

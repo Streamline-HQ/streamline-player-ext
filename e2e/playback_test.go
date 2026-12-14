@@ -267,6 +267,30 @@ var _ = Describe("playback", Label("e2e"), Ordered, func() {
 		Expect(status).To(Equal(http.StatusBadRequest), string(raw))
 	})
 
+	It("marks watched where the credits start, when that comes before 90 %", func() {
+		keepRows("segments", "media_id = ?", movie)
+		extExec(`DELETE FROM segments WHERE media_id = ?`, movie)
+		extExec(
+			`INSERT INTO segments(media_id, kind, start, end, source, owner_key)
+			VALUES(?, 'credits', 5, 8, 'signal', 'file:e2e')`, movie,
+		)
+		DeferCleanup(extExec, `DELETE FROM segments WHERE owner_key = 'file:e2e'`)
+		s := mustStart(k, movie)
+		DeferCleanup(func() {
+			call(http.MethodDelete, "/playback/sessions/"+s.SessionID, key(k), nil)
+		})
+
+		status, raw := beat(k, s.SessionID, 4.9)
+		Expect(status).To(Equal(http.StatusNoContent), string(raw))
+		_, watched, _ := watchOf(k, movie)
+		Expect(watched).To(BeFalse())
+
+		status, raw = beat(k, s.SessionID, 5.1)
+		Expect(status).To(Equal(http.StatusNoContent), string(raw))
+		_, watched, _ = watchOf(k, movie)
+		Expect(watched).To(BeTrue(), "the credits start did not count as the end")
+	})
+
 	It("lists the caller's device first, then streaming ones, then by use", func() {
 		owner := stack.NewUser("devorder")
 		here := stack.SignInApp(owner, "devorder-here")

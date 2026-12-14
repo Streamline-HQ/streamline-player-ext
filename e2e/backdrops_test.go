@@ -76,7 +76,10 @@ var _ = Describe("backdrops", Label("e2e"), Ordered, func() {
 			Library:   "testdata/library.json",
 			Engine:    true,
 			Backdrops: true,
-			Log:       GinkgoWriter,
+			IntroDB: map[string]string{
+				"tmdb_id=1": `{"type":"movie","credits":[{"start_ms":2000,"end_ms":null}]}`,
+			},
+			Log: GinkgoWriter,
 		})
 		DeferCleanup(backed.Close)
 	})
@@ -103,6 +106,35 @@ var _ = Describe("backdrops", Label("e2e"), Ordered, func() {
 		Eventually(missingAt("movies", 2), time.Minute, 250*time.Millisecond).
 			Should(BeNumerically(">", 0), "neither provider knows the title")
 		Expect(served("movies", 2)()).To(BeEmpty())
+	})
+
+	It("asks TheIntroDB where each film's credits start, once", func() {
+		answers := func() []string {
+			db := backed.Ext()
+			defer db.Close()
+			rows, err := db.Query(`SELECT answer FROM theintrodb`)
+			Expect(err).NotTo(HaveOccurred())
+			defer rows.Close()
+			var out []string
+			for rows.Next() {
+				var a string
+				Expect(rows.Scan(&a)).To(Succeed())
+				out = append(out, a)
+			}
+			return out
+		}
+		Eventually(backed.Providers.IntroDBAsked, time.Minute, 250*time.Millisecond).
+			Should(ContainElements("tmdb_id=1", "tmdb_id=2"))
+		Eventually(
+			answers,
+			time.Minute,
+			250*time.Millisecond,
+		).Should(ContainElements(
+			ContainSubstring(`"start_ms":2000`),
+			BeEmpty(),
+		), "a known film keeps its answer, an unknown one an empty one")
+		Expect(backed.Providers.IntroDBAsked()).To(
+			ConsistOf("tmdb_id=1", "tmdb_id=2"), "each film is asked about once")
 	})
 
 	It("gives an episode a picture of its own, or its series' backdrop", func() {

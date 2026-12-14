@@ -54,7 +54,7 @@ extensions:
       engine: /etc/streamline/secrets/player-engine-secret
 ```
 
-- The keys are the ones `PATCH /admin/settings` takes for the player (`engine.url`, `engine.public_url`, `player.url`, `player.origins`, `player.app_links`, `network.home`). The engine's own settings stay in the engine's config.
+- The keys are the ones `PATCH /admin/settings` takes for the player (`engine.url`, `engine.public_url`, `player.url`, `player.origins`, `player.app_links`, `network.home`, `markers.theintrodb`). The engine's own settings stay in the engine's config.
 - `secret_files.engine` is the secret shared with the engine. Give the engine the same file (`secret_file:`), so it is generated once and never copied.
 - The file then holds all of the player's settings: one it leaves out is unset, Server settings shows them locked, and a change or a secret rotation answers `409 read_only`.
 - A value the player cannot use, an unknown key, or an `engine.url` whose `host:port` is not in `hosts` keeps the extension from starting, with the reason on Streamline's Extensions page.
@@ -85,6 +85,23 @@ extensions:
 - A backdrop whose file is no longer in the `store` folder is fetched again by the next scan or `library` hook, so a backup can leave the folder out and it can be emptied to reclaim space.
 - A title no provider has a backdrop for, or that failed three times in a row, is tried again by a scan a week later, or when Streamline refreshes its metadata.
 - With a `tmdb` secret, a TMDB host missing from `hosts` keeps the extension from starting, with the reason on the Extensions page. Upgrading from a version without backdrops asks for the grants to be approved again, as the manifest now lists `store`.
+
+### End credits from TheIntroDB
+
+The engine finds a title's end credits from what it shows and plays. [TheIntroDB](https://theintrodb.org), where people share the times of intros and credits, can tell it where to look first. It is off until both the setting and the host are there:
+
+```yaml
+extensions:
+  - name: player
+    settings:
+      markers.theintrodb: true # or the switch under Library in Server settings
+    hosts:
+      - api.theintrodb.org
+```
+
+- A title's TMDB id (a movie) or its series' TVDB id with the season and episode numbers is all that is sent, once per file, when its credits job is submitted. A title TheIntroDB has no times for is asked about again 30 days later.
+- Its times only guide the engine: credits are kept where the picture agrees with them.
+- `markers.theintrodb: true` in the config file without the host in `hosts` keeps the extension from starting, with the reason on the Extensions page.
 
 ### Bootstrap order
 

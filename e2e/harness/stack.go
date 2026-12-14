@@ -62,6 +62,9 @@ type Options struct {
 	// Backdrops adds what backdrops need to that file: stand-in providers,
 	// their keys and a store folder. It implies FromFile.
 	Backdrops bool
+	// IntroDB is what the stand-in TheIntroDB answers, by query ("tmdb_id=1"),
+	// from boot on: Streamline's library hook asks about titles as it adds them.
+	IntroDB map[string]string
 	// Users are members created after boot, named by their email prefix.
 	Users []string
 	// Log receives the output of the processes; discarded when nil.
@@ -199,7 +202,7 @@ func boot(opts Options) (*Stack, error) {
 
 	cfgPath := filepath.Join(dir, "config.yaml")
 	if opts.Backdrops {
-		s.Providers = newProviders()
+		s.Providers = newProviders(opts.IntroDB)
 	}
 	if opts.FromFile || opts.Backdrops {
 		s.fromFile = true
@@ -211,6 +214,8 @@ func boot(opts Options) (*Stack, error) {
 			for _, k := range []string{"tmdb_url", "tmdb_image_url", "tvdb_url"} {
 				s.fileSettings["backdrops."+k] = s.Providers.URL
 			}
+			s.fileSettings["markers.theintrodb"] = true
+			s.fileSettings["markers.theintrodb_url"] = s.Providers.URL
 		}
 		maps.Copy(s.fileSettings, opts.Settings)
 	}

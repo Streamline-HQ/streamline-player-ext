@@ -88,9 +88,10 @@ var _ = Describe("settings and the engine secret", Label("e2e"), func() {
 
 	It("describes every setting, and the engine's come from the engine", func() {
 		v := adminSettings()
-		Expect(v.Owners).To(HaveLen(10))
+		Expect(v.Owners).To(HaveLen(11))
 		Expect(v.Owners).To(HaveKeyWithValue("stream.tonemap", "engine"))
 		Expect(v.Owners).To(HaveKeyWithValue("network.home", "player"))
+		Expect(v.Owners).To(HaveKeyWithValue("markers.theintrodb", "player"))
 		Expect(
 			v.ReadOnly,
 		).To(Equal(map[string]bool{"engine": false, "player": false}))

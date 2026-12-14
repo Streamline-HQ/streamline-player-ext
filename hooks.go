@@ -66,6 +66,20 @@ func settingsHook(r sdk.Request) sdk.Response {
 			return refuse("secret_files: backdrops need " + base + " in hosts")
 		}
 	}
+	var introDB bool
+	_ = json.Unmarshal(r.Settings[theIntroDBKey], &introDB)
+	if introDB {
+		base := theIntroDBURL()
+		if raw, ok := r.Settings[theIntroDBURLKey]; ok {
+			_ = json.Unmarshal(raw, &base)
+		}
+		u, err := url.Parse(base)
+		if err != nil || !slices.Contains(r.Hosts, strings.ToLower(u.Host)) {
+			return refuse(
+				"settings: " + theIntroDBKey + " needs " + base + " in hosts",
+			)
+		}
+	}
 	if raw, ok := r.Settings[engineURLKey]; ok {
 		var base string
 		_ = json.Unmarshal(raw, &base)

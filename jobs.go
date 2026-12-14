@@ -21,18 +21,32 @@ func init() {
 			version INTEGER NOT NULL,
 			json TEXT NOT NULL
 		) WITHOUT ROWID`,
-		`CREATE TABLE IF NOT EXISTS markers(
-			media_id INTEGER PRIMARY KEY,
-			season_key TEXT NOT NULL,
-			intro_start REAL,
-			intro_end REAL,
-			credits_start REAL,
-			credits_end REAL
+		// One credits span per file did not fit a stinger between two stretches
+		// of credits. The spans are worked out again from the files, so the old
+		// tables go rather than being converted, and dropping one that is
+		// already gone is a no-op on every later schema change.
+		`DROP TABLE IF EXISTS markers`,
+		`DROP TABLE IF EXISTS intro_checked`,
+		// owner_key names the job whose result a row came from: a season's
+		// intro job or one file's credits job. A file's own credits replace its
+		// season's, so a file never has credits from both.
+		`CREATE TABLE IF NOT EXISTS segments(
+			media_id INTEGER NOT NULL,
+			kind TEXT NOT NULL,
+			start REAL NOT NULL,
+			end REAL NOT NULL,
+			source TEXT NOT NULL,
+			confidence REAL,
+			owner_key TEXT NOT NULL,
+			PRIMARY KEY(media_id, kind, start)
 		)`,
-		`CREATE INDEX IF NOT EXISTS markers_season ON markers(season_key)`,
-		`CREATE TABLE IF NOT EXISTS intro_checked(
-			season_key TEXT PRIMARY KEY,
-			job_id TEXT NOT NULL
+		`CREATE INDEX IF NOT EXISTS segments_owner ON segments(owner_key)`,
+		// Which job a season or a file was last checked with, even when it
+		// found nothing, and the engine's credits version for a file's job.
+		`CREATE TABLE IF NOT EXISTS segments_checked(
+			owner_key TEXT PRIMARY KEY,
+			job_id TEXT NOT NULL,
+			version INTEGER NOT NULL DEFAULT 0
 		) WITHOUT ROWID`,
 		`CREATE TABLE IF NOT EXISTS jobs(
 			job_id TEXT PRIMARY KEY,
@@ -159,6 +173,7 @@ const (
 	// intro results arrive with the paths of one season, so a job carries the
 	// season's key where the others carry a file.
 	seasonKeyPrefix = "season:"
+	fileKeyPrefix   = "file:"
 )
 
 // callFolders is what the last call that had folders could see. The engine
@@ -237,32 +252,39 @@ func analysisFor(path string) (json.RawMessage, bool) {
 	return read()
 }
 
-// markersFor is the intro and credits span stored for a file.
-func markersFor(mediaID int64) (intro, credits *[2]float64) {
-	read := func() (*sdk.SQLResult, bool) {
+// markersFor is the intro span and the credits spans, in order, stored for a
+// file.
+func markersFor(mediaID int64) (intro *[2]float64, credits [][2]float64) {
+	read := func() (sdk.SQLResult, bool) {
 		res, err := query(
-			`SELECT intro_start, intro_end, credits_start, credits_end
-			FROM markers WHERE media_id = ?`, mediaID)
-		if err != nil || len(res.Rows) == 0 {
-			return nil, false
-		}
-		return &res, true
+			`SELECT kind, start, end, owner_key FROM segments
+			WHERE media_id = ? ORDER BY start`, mediaID)
+		return res, err == nil && len(res.Rows) > 0
 	}
 	res, ok := read()
 	if !ok {
 		collectJobs(collectBatch)
-		if res, ok = read(); !ok {
-			return nil, nil
+		res, _ = read()
+	}
+	var own, season [][2]float64
+	for _, r := range res.Rows {
+		s := [2]float64{libFloat(row(r)[1]), libFloat(row(r)[2])}
+		switch {
+		case row(r).str(0) == segmentIntro:
+			intro = &s
+		case strings.HasPrefix(row(r).str(3), fileKeyPrefix):
+			own = append(own, s)
+		default:
+			season = append(season, s)
 		}
 	}
-	r := row(res.Rows[0])
-	span := func(a, b int) *[2]float64 {
-		if r[a] == nil || r[b] == nil {
-			return nil
-		}
-		return &[2]float64{libFloat(r[a]), libFloat(r[b])}
+	credits = [][2]float64{}
+	if len(own) > 0 {
+		credits = append(credits, own...)
+	} else {
+		credits = append(credits, season...)
 	}
-	return span(0, 1), span(2, 3)
+	return intro, credits
 }
 
 const collectBatch = 8
@@ -270,7 +292,16 @@ const collectBatch = 8
 type engineJobSpec struct {
 	ID, Kind, Path string
 	Paths          []string
+	References     []string
+	Candidates     []creditsCandidate
 	Rerun          bool
+}
+
+// creditsCandidate is where something other than the picture places a file's
+// credits: the credits job looks closely there and names the source.
+type creditsCandidate struct {
+	Span   [2]float64 `json:"span"`
+	Source string     `json:"source"`
 }
 
 func (j engineJobSpec) body() map[string]any {
@@ -283,9 +314,18 @@ func (j engineJobSpec) body() map[string]any {
 	if j.Rerun {
 		m["rerun"] = true
 	}
-	if j.Kind == "intro" {
+	switch j.Kind {
+	case "intro":
 		m["paths"] = j.Paths
-	} else {
+		if len(j.References) > 0 {
+			m["references"] = j.References
+		}
+	case "credits":
+		m["path"] = j.Path
+		if len(j.Candidates) > 0 {
+			m["candidates"] = j.Candidates
+		}
+	default:
 		m["path"] = j.Path
 	}
 	return m
@@ -341,14 +381,10 @@ func recordJobs(specs []engineJobSpec) error {
 	return nil
 }
 
-// engineAnalysisVersion is the analysis version the engine produces now.
-func engineAnalysisVersion() (int, bool) {
-	h, ok := readEngineState()
-	return h.AnalysisVersion, ok
-}
-
 type engineState struct {
 	AnalysisVersion int `json:"analysis_version"`
+	// CreditsVersion is 0 from an engine without the credits job.
+	CreditsVersion int `json:"credits_version"`
 	// JobsOwed is how many accepted jobs the engine has yet to finish or to
 	// post the result of. Nil while it is still reading its queue back after
 	// a restart, and from an engine that does not report it.
@@ -412,20 +448,24 @@ func settleJob(id, kind, path, state string, result json.RawMessage) {
 		_ = exec(`DELETE FROM jobs WHERE job_id = ?`, id)
 		return
 	}
-	if kind != "analyze" && kind != "intro" {
+	if kind != "analyze" && kind != "intro" && kind != "credits" {
 		markJobDone(id)
 		return
 	}
-	if kind == "analyze" && supersededAnalysis(id, path) {
+	if kind != "intro" && supersededJob(id, kind, path) {
 		_, _ = engineDo(http.MethodDelete, "/v1/jobs/"+id, nil, nil)
 		_ = exec(`DELETE FROM jobs WHERE job_id = ?`, id)
 		return
 	}
 	var stored error
-	if kind == "analyze" {
+	var follow []engineJobSpec
+	switch kind {
+	case "analyze":
 		stored = storeAnalysis(path, result)
-	} else {
-		stored = storeMarkers(id, path, result)
+	case "intro":
+		follow, stored = storeMarkers(id, path, result)
+	default:
+		stored = storeCredits(id, path, result)
 	}
 	if stored != nil {
 		sdk.Log("warn", "storing a job result failed",
@@ -434,6 +474,11 @@ func settleJob(id, kind, path, state string, result json.RawMessage) {
 	}
 	_, _ = engineDo(http.MethodDelete, "/v1/jobs/"+id, nil, nil)
 	markJobDone(id)
+	if accepted, _, _ := submitJobs(follow); len(accepted) > 0 {
+		if err := recordJobs(accepted); err != nil {
+			sdk.Log("warn", "recording credits jobs failed", "error", err.Error())
+		}
+	}
 }
 
 func markJobDone(id string) {
@@ -443,11 +488,11 @@ func markJobDone(id string) {
 		ON CONFLICT(job_id) DO NOTHING`, id, now().Unix())
 }
 
-// supersededAnalysis says whether the file changed since the analyze job id
-// was made: its result describes bytes that are no longer there, and the
-// newer file's own job is the one to keep.
-func supersededAnalysis(id, path string) bool {
-	current, err := jobIDFor("analyze", path)
+// supersededJob says whether the file changed since the job id was made: its
+// result describes bytes that are no longer there, and the newer file's own
+// job is the one to keep.
+func supersededJob(id, kind, path string) bool {
+	current, err := jobIDFor(kind, path)
 	return err == nil && current != id
 }
 
@@ -465,54 +510,228 @@ func storeAnalysis(path string, result json.RawMessage) error {
 		path, v.Version, string(result))
 }
 
+const (
+	segmentIntro   = "intro"
+	segmentCredits = "credits"
+)
+
+// liveFileID is the file the record holds at path now, and false when it holds
+// none.
+func liveFileID(path string) (int64, bool, error) {
+	res, err := query(
+		`SELECT video_file_id FROM seen
+		WHERE path = ? AND gone_at IS NULL ORDER BY video_file_id DESC LIMIT 1`,
+		path)
+	if err != nil || len(res.Rows) == 0 {
+		return 0, false, err
+	}
+	return row(res.Rows[0]).int(0), true, nil
+}
+
+func insertSegment(
+	mediaID int64, kind string, span [2]float64, source string,
+	confidence *float64, owner string,
+) error {
+	return exec(
+		`INSERT OR REPLACE INTO segments(media_id, kind, start, end, source,
+			confidence, owner_key) VALUES(?, ?, ?, ?, ?, ?, ?)`,
+		mediaID, kind, span[0], span[1], source, confidence, owner)
+}
+
+func markChecked(owner, id string, version int) error {
+	return exec(
+		`INSERT INTO segments_checked(owner_key, job_id, version) VALUES(?, ?, ?)
+		ON CONFLICT(owner_key) DO UPDATE
+		SET job_id = excluded.job_id, version = excluded.version`,
+		owner, id, version)
+}
+
 // storeMarkers keeps what the intro job id found for a season, and records
 // that the season's files as the id names them were checked, even when no
-// episode had a span: a season without an intro leaves no markers behind.
-func storeMarkers(id, seasonKey string, result json.RawMessage) error {
+// episode had a span: a season without an intro leaves no markers behind. It
+// returns
+// the credits jobs of the episodes whose credits it did not find running to
+// the end: a comparison finds only what episodes share, and an episode's own
+// credits or scene after them is not.
+func storeMarkers(
+	id, seasonKey string, result json.RawMessage,
+) ([]engineJobSpec, error) {
 	var found []struct {
 		Path    string      `json:"path"`
 		Intro   *[2]float64 `json:"intro"`
 		Credits *[2]float64 `json:"credits"`
+		Source  string      `json:"source"`
+	}
+	if err := json.Unmarshal(result, &found); err != nil {
+		return nil, err
+	}
+	if err := exec(
+		`DELETE FROM segments WHERE owner_key = ?`, seasonKey,
+	); err != nil {
+		return nil, err
+	}
+	engine, _ := readEngineState()
+	asker := newIntroDBAsker()
+	var follow []engineJobSpec
+	for _, f := range found {
+		mediaID, ok, err := liveFileID(f.Path)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		if f.Intro != nil {
+			err := insertSegment(
+				mediaID, segmentIntro, *f.Intro, f.Source, nil, seasonKey)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !creditsReachEnd(f.Path, f.Credits) {
+			var hint []creditsCandidate
+			if f.Credits != nil {
+				hint = append(hint, creditsCandidate{*f.Credits, f.Source})
+			}
+			job, ok, err := creditsJob(
+				f.Path, engine.CreditsVersion, hint, asker, false)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				follow = append(follow, job)
+			}
+		}
+		if f.Credits == nil {
+			continue
+		}
+		err = insertSegment(
+			mediaID, segmentCredits, *f.Credits, f.Source, nil, seasonKey)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return follow, markChecked(seasonKey, id, 0)
+}
+
+// creditsEndSlack is how close to a file's end credits count as running to
+// it: the engine reads a file's duration from its container, and an encoder's
+// last frames can fall a little short of it.
+const creditsEndSlack = 2.0
+
+func creditsReachEnd(path string, credits *[2]float64) bool {
+	if credits == nil {
+		return false
+	}
+	res, err := query(
+		`SELECT json_extract(json, '$.duration') FROM analysis WHERE path = ?`,
+		path)
+	if err != nil || len(res.Rows) == 0 {
+		return false
+	}
+	duration, ok := res.Rows[0][0].(float64)
+	return ok && credits[1] >= duration-creditsEndSlack
+}
+
+// creditsJob is the credits job of a file not checked at the engine's credits
+// version yet, or of a file that changed, and false when there is none: the
+// engine has no credits job, the file cannot be read, or TheIntroDB's answer
+// is still to fetch. A file checked at an older version runs again.
+func creditsJob(
+	path string, version int, candidates []creditsCandidate,
+	asker *introDBAsker, changed bool,
+) (engineJobSpec, bool, error) {
+	if version == 0 {
+		return engineJobSpec{}, false, nil
+	}
+	checked := false
+	if !changed {
+		res, err := query(
+			`SELECT version FROM segments_checked WHERE owner_key = ?`,
+			fileKey(path))
+		if err != nil {
+			return engineJobSpec{}, false, err
+		}
+		checked = len(res.Rows) > 0
+		if checked && row(res.Rows[0]).int(0) >= int64(version) {
+			return engineJobSpec{}, false, nil
+		}
+	}
+	id, err := jobIDFor("credits", path)
+	if err != nil {
+		return engineJobSpec{}, false, nil
+	}
+	hints, ready := asker.candidates(path)
+	if !ready {
+		return engineJobSpec{}, false, nil
+	}
+	candidates = append(candidates, hints...)
+	return engineJobSpec{
+		ID: id, Kind: "credits", Path: path, Candidates: candidates,
+		Rerun: checked,
+	}, true, nil
+}
+
+// storedCandidates is what the record places a file's credits from, other
+// than an earlier credits job, for that job to run again.
+func storedCandidates(path string) ([]creditsCandidate, error) {
+	res, err := query(
+		`SELECT s.start, s.end, s.source FROM segments s
+		JOIN seen ON seen.video_file_id = s.media_id
+		WHERE seen.path = ? AND seen.gone_at IS NULL AND s.kind = ?
+			AND s.source != 'signal'
+		ORDER BY s.start`, path, segmentCredits)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]creditsCandidate, 0, len(res.Rows))
+	for _, r := range res.Rows {
+		start, _ := r[0].(float64)
+		end, _ := r[1].(float64)
+		out = append(out, creditsCandidate{[2]float64{start, end}, row(r).str(2)})
+	}
+	return out, nil
+}
+
+// storeCredits keeps what a file's credits job found, beside what its season's
+// comparison found, and records the file as checked with that job even when it
+// found nothing. A file's own credits are the ones served; when its job found
+// none, the comparison's are: an ending shared by every episode is credits
+// whatever the picture shows.
+func storeCredits(id, path string, result json.RawMessage) error {
+	var found struct {
+		Version int `json:"version"`
+		Credits []struct {
+			Span       [2]float64 `json:"span"`
+			Source     string     `json:"source"`
+			Confidence float64    `json:"confidence"`
+		} `json:"credits"`
 	}
 	if err := json.Unmarshal(result, &found); err != nil {
 		return err
 	}
+	mediaID, ok, err := liveFileID(path)
+	if err != nil || !ok {
+		return err
+	}
+	owner := fileKey(path)
 	if err := exec(
-		`DELETE FROM markers WHERE season_key = ?`,
-		seasonKey,
+		`DELETE FROM segments WHERE media_id = ? AND kind = ? AND owner_key = ?`,
+		mediaID, segmentCredits, owner,
 	); err != nil {
 		return err
 	}
-	for _, f := range found {
-		res, err := query(
-			`SELECT video_file_id FROM seen
-			WHERE path = ? AND gone_at IS NULL ORDER BY video_file_id DESC LIMIT 1`,
-			f.Path)
+	for _, c := range found.Credits {
+		err := insertSegment(
+			mediaID, segmentCredits, c.Span, c.Source, &c.Confidence, owner)
 		if err != nil {
 			return err
 		}
-		if len(res.Rows) == 0 || (f.Intro == nil && f.Credits == nil) {
-			continue
-		}
-		args := []any{row(res.Rows[0]).int(0), seasonKey, nil, nil, nil, nil}
-		if f.Intro != nil {
-			args[2], args[3] = f.Intro[0], f.Intro[1]
-		}
-		if f.Credits != nil {
-			args[4], args[5] = f.Credits[0], f.Credits[1]
-		}
-		if err := exec(
-			`INSERT OR REPLACE INTO markers(media_id, season_key, intro_start,
-				intro_end, credits_start, credits_end) VALUES(?, ?, ?, ?, ?, ?)`,
-			args...); err != nil {
-			return err
-		}
 	}
-	return exec(
-		`INSERT INTO intro_checked(season_key, job_id) VALUES(?, ?)
-		ON CONFLICT(season_key) DO UPDATE SET job_id = excluded.job_id`,
-		seasonKey, id)
+	return markChecked(owner, id, found.Version)
 }
+
+func fileKey(path string) string { return fileKeyPrefix + path }
 
 func seasonKey(id int64) string { return seasonKeyPrefix + fileIDString(id) }
 

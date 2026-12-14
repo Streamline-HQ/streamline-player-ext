@@ -143,7 +143,7 @@ func continueWatching(userID uint32, t time.Time) ([]featured, error) {
 		LEFT JOIN streamline_episodes e ON e.id = f.episode_id
 		LEFT JOIN streamline_seasons se ON se.id = e.season_id
 		WHERE w.user_id = ? AND w.updated_at >= ? AND (w.watched = 1 AND se.series_id IS NOT NULL
-			OR w.watched = 0 AND w.position > 0 AND w.position < ? * w.duration)
+			OR w.watched = 0 AND w.position > 0 AND w.position < `+watchedBy("w.media_id", "w.duration")+`)
 		ORDER BY w.updated_at DESC, w.rowid DESC`,
 		userID, activeSince(t), watchedAt,
 	)

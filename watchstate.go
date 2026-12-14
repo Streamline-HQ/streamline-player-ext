@@ -10,7 +10,8 @@ import (
 	"github.com/datahearth/streamline/extensions/sdk"
 )
 
-// watchedAt is the share of a title after which it counts as watched.
+// watchedAt is the share of a title after which it counts as watched, unless
+// its credits start sooner (watchedBy).
 const (
 	watchedAt = 0.9
 	// watch.updated_at is in Unix milliseconds, so two marks in one second
@@ -154,6 +155,33 @@ func parseOfflineTime(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// watchedBy is the SQL for the position at which a file counts as watched,
+// given the SQL naming its id and its duration; it takes watchedAt as its one
+// argument.
+//
+// The credits are the file's own when its credits job found some, else its
+// season's, as markersFor serves them.
+func watchedBy(mediaID, duration string) string {
+	return `MIN(? * ` + duration + `, COALESCE((SELECT s.start FROM segments s
+		WHERE s.media_id = ` + mediaID + ` AND s.kind = '` + segmentCredits + `'
+		ORDER BY s.owner_key LIKE '` + fileKeyPrefix + `%' DESC, s.start LIMIT 1), ` +
+		duration + `))`
+}
+
+// reachedEnd says whether position counts as watched in a file of duration.
+func reachedEnd(mediaID, position, duration int64) (bool, error) {
+	if duration <= 0 {
+		return false, nil
+	}
+	res, err := query(
+		`SELECT ? >= `+watchedBy("?", "?"),
+		position, watchedAt, duration, mediaID, duration)
+	if err != nil || len(res.Rows) == 0 {
+		return false, err
+	}
+	return row(res.Rows[0]).int(0) == 1, nil
+}
+
 // applyOffline keeps what a desktop app watched from a download only when it
 // is newer than what the server holds.
 func applyOffline(
@@ -161,10 +189,11 @@ func applyOffline(
 	mediaID, position, duration int64,
 	at time.Time,
 ) error {
-	_, err := saveNewer(
-		userID, mediaID, position, duration,
-		duration > 0 && float64(position) >= watchedAt*float64(duration), at,
-	)
+	watched, err := reachedEnd(mediaID, position, duration)
+	if err != nil {
+		return err
+	}
+	_, err = saveNewer(userID, mediaID, position, duration, watched, at)
 	return err
 }
 
@@ -267,15 +296,19 @@ func importWatchState(c *call) sdk.Response {
 			unknownTitles++
 			continue
 		}
-		watched := it.Watched || it.Duration > 0 &&
-			float64(it.Position) >= watchedAt*float64(it.Duration)
-		position, duration := it.Position, it.Duration
-		if watched {
-			position, duration = 0, 0
-		}
 		for _, f := range files.Rows {
+			mediaID := row(f).int(0)
+			ended, err := reachedEnd(mediaID, it.Position, it.Duration)
+			if err != nil {
+				return internalError("reading where a title's credits start", err)
+			}
+			watched := it.Watched || ended
+			position, duration := it.Position, it.Duration
+			if watched {
+				position, duration = 0, 0
+			}
 			written, err := saveNewer(
-				userID, row(f).int(0), position, duration, watched, times[i],
+				userID, mediaID, position, duration, watched, times[i],
 			)
 			if err != nil {
 				return internalError("saving imported watch state", err)

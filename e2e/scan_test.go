@@ -179,8 +179,8 @@ func storedIntros(seasonKey string) []int64 {
 	db := stack.Ext()
 	defer db.Close()
 	rows, err := db.Query(
-		`SELECT media_id FROM markers
-		WHERE season_key = ? AND intro_start IS NOT NULL ORDER BY media_id`,
+		`SELECT media_id FROM segments
+		WHERE owner_key = ? AND kind = 'intro' ORDER BY media_id`,
 		seasonKey,
 	)
 	Expect(err).NotTo(HaveOccurred())
@@ -337,17 +337,20 @@ var _ = Describe("library comparison", Label("e2e"), Ordered, func() {
 	It("serves the stored analysis and markers through tracks", func() {
 		k := stack.SignInApp(stack.NewUser("tracks"), "tracks-app")
 		episode := stack.Seeded.Episodes[0]
-		keepRows("markers", "media_id = ?", episode.FileID)
-		extExec(`DELETE FROM markers WHERE media_id = ?`, episode.FileID)
+		keepRows("segments", "media_id = ?", episode.FileID)
+		extExec(`DELETE FROM segments WHERE media_id = ?`, episode.FileID)
 		extExec(
-			`INSERT INTO markers(media_id, season_key, intro_start, intro_end)
-			VALUES(?, 'season:e2e', 3, 7.5)`, episode.FileID,
+			`INSERT INTO segments(media_id, kind, start, end, source, owner_key)
+			VALUES(?, 'intro', 3, 7.5, 'chapters', 'season:e2e'),
+				(?, 'credits', 40, 50, 'signal', 'season:e2e'),
+				(?, 'credits', 20, 30, 'signal', 'season:e2e')`,
+			episode.FileID, episode.FileID, episode.FileID,
 		)
-		DeferCleanup(extExec, `DELETE FROM markers WHERE season_key = 'season:e2e'`)
+		DeferCleanup(extExec, `DELETE FROM segments WHERE owner_key = 'season:e2e'`)
 		var tracks struct {
 			Markers struct {
-				Intro   *[2]float64 `json:"intro"`
-				Credits *[2]float64 `json:"credits"`
+				Intro   *[2]float64  `json:"intro"`
+				Credits [][2]float64 `json:"credits"`
 			} `json:"markers"`
 		}
 		getJSON(
@@ -356,7 +359,7 @@ var _ = Describe("library comparison", Label("e2e"), Ordered, func() {
 		)
 		Expect(tracks.Markers.Intro).NotTo(BeNil())
 		Expect(*tracks.Markers.Intro).To(Equal([2]float64{3, 7.5}))
-		Expect(tracks.Markers.Credits).To(BeNil())
+		Expect(tracks.Markers.Credits).To(Equal([][2]float64{{20, 30}, {40, 50}}))
 
 		film := stack.Seeded.Movies[0]
 		getJSON(
@@ -710,10 +713,10 @@ var _ = Describe("library comparison", Label("e2e"), Ordered, func() {
 			want = append(want, f.FileID)
 		}
 		slices.Sort(want)
-		keepRows("markers", "season_key = ?", seasonKey)
-		keepRows("intro_checked", "season_key = ?", seasonKey)
-		extExec(`DELETE FROM markers WHERE season_key = ?`, seasonKey)
-		extExec(`DELETE FROM intro_checked WHERE season_key = ?`, seasonKey)
+		keepRows("segments", "owner_key = ?", seasonKey)
+		keepRows("segments_checked", "owner_key = ?", seasonKey)
+		extExec(`DELETE FROM segments WHERE owner_key = ?`, seasonKey)
+		extExec(`DELETE FROM segments_checked WHERE owner_key = ?`, seasonKey)
 
 		intro := introJobIDOf(files)
 		Expect(stack.ReplaceEngine(intro)).To(Succeed())
@@ -727,7 +730,7 @@ var _ = Describe("library comparison", Label("e2e"), Ordered, func() {
 		Expect(storedIntros(seasonKey)).To(Equal(want), scanDump)
 
 		By("checking it again on an admin's scan, though its files are as they were")
-		extExec(`DELETE FROM markers WHERE season_key = ?`, seasonKey)
+		extExec(`DELETE FROM segments WHERE owner_key = ?`, seasonKey)
 		startScan(map[string]string{"folder_id": "series"})
 		status, _ = engineJob(intro)
 		Expect(status).To(Equal(http.StatusOK), scanDump)

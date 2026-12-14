@@ -34,7 +34,7 @@ var sessionIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // probes it itself.
 var (
 	analysisSource = func(string) (json.RawMessage, bool) { return nil, false }
-	markersSource  = func(int64) (intro, credits *[2]float64) { return nil, nil }
+	markersSource  = func(int64) (*[2]float64, [][2]float64) { return nil, [][2]float64{} }
 )
 
 func init() {
@@ -483,7 +483,11 @@ func heartbeat(c *call) sdk.Response {
 	}
 	if err := exec(
 		`INSERT INTO watch(user_id, media_id, position, duration, watched, updated_at)
-		SELECT ?, f.id, ?, f.duration, f.duration > 0 AND ? >= ? * f.duration, ?
+		SELECT ?, f.id, ?, f.duration,
+			f.duration > 0 AND ? >= `+watchedBy(
+			"f.id",
+			"f.duration",
+		)+`, ?
 		FROM streamline_video_files f WHERE f.id = ?
 		ON CONFLICT(user_id, media_id) DO UPDATE SET
 			position = excluded.position, duration = excluded.duration,

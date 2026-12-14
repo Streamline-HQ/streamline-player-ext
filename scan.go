@@ -363,18 +363,22 @@ func compare(scope scanScope, budget time.Duration) (done bool, err error) {
 	}
 }
 
-// jobQueue is what one comparison knows about the engine: its analysis
-// version, whether it answers, and the seasons whose intro job it has looked
-// at.
+// jobQueue is what one comparison knows about the engine: its analysis and
+// credits versions, whether it answers, and the seasons whose intro job it has
+// looked at.
 type jobQueue struct {
-	version   int
-	reachable bool
-	seasons   map[int64]bool
+	version        int
+	creditsVersion int
+	reachable      bool
+	seasons        map[int64]bool
+	introDB        *introDBAsker
 }
 
 func newJobQueue() *jobQueue {
-	q := &jobQueue{seasons: map[int64]bool{}}
-	q.version, q.reachable = engineAnalysisVersion()
+	q := &jobQueue{seasons: map[int64]bool{}, introDB: newIntroDBAsker()}
+	var h engineState
+	h, q.reachable = readEngineState()
+	q.version, q.creditsVersion = h.AnalysisVersion, h.CreditsVersion
 	return q
 }
 
@@ -472,6 +476,12 @@ func comparePage(st *scanState, q *jobQueue) (last bool, err error) {
 		if c.File.EpisodeID != 0 {
 			seasonFiles = append(seasonFiles, c.File)
 		}
+		if c.File.MovieID != 0 {
+			specs, err = q.creditsJob(specs, c.File.Path, rerun, true)
+			if err != nil {
+				return false, err
+			}
+		}
 	}
 	liveSeen := map[int64]scan.Seen{}
 	for _, s := range seen {
@@ -485,6 +495,17 @@ func comparePage(st *scanState, q *jobQueue) (last bool, err error) {
 		}
 		if rerun || q.wants(f.Path) {
 			specs = append(specs, fileJobs(f.Path, stats[f.ID], rerun)...)
+		}
+		due := f.MovieID != 0
+		if !due {
+			if due, err = episodeCreditsDue(f); err != nil {
+				return false, err
+			}
+		}
+		if due {
+			if specs, err = q.creditsJob(specs, f.Path, rerun, false); err != nil {
+				return false, err
+			}
 		}
 		if f.EpisodeID != 0 {
 			keptEpisodes = append(keptEpisodes, f)
@@ -627,6 +648,58 @@ func (q *jobQueue) wants(path string) bool {
 	return len(res.Rows) == 0 || row(res.Rows[0]).int(0) < int64(q.version)
 }
 
+// creditsJob appends the credits job of a file not checked at the engine's
+// credits version. An episode's first one comes after its season's comparison,
+// which says where to look.
+func (q *jobQueue) creditsJob(
+	specs []engineJobSpec, path string, rerun, changed bool,
+) ([]engineJobSpec, error) {
+	if !q.reachable {
+		return specs, nil
+	}
+	hints, err := storedCandidates(path)
+	if err != nil {
+		return specs, err
+	}
+	job, ok, err := creditsJob(path, q.creditsVersion, hints, q.introDB, changed)
+	if err != nil || !ok {
+		return specs, err
+	}
+	job.Rerun = job.Rerun || rerun
+	return append(specs, job), nil
+}
+
+// episodeCreditsDue says whether a kept episode may need a credits job: one
+// ran before, and may be of an older version, or its season's comparison ran
+// and did not find credits running to its end. The job after the comparison
+// is submitted when the comparison is stored; this catches the ones that
+// could not be, such as while the engine was unreachable or older.
+func episodeCreditsDue(f scan.File) (bool, error) {
+	res, err := query(
+		`SELECT
+			EXISTS(SELECT 1 FROM segments_checked WHERE owner_key = ?),
+			EXISTS(SELECT 1 FROM segments_checked c
+				JOIN streamline_episodes e ON e.id = ?
+				WHERE c.owner_key = ? || e.season_id),
+			(SELECT MAX(end) FROM segments WHERE media_id = ? AND kind = ?)`,
+		fileKey(f.Path), f.EpisodeID, seasonKeyPrefix, f.ID, segmentCredits)
+	if err != nil || len(res.Rows) == 0 {
+		return false, err
+	}
+	r := row(res.Rows[0])
+	if r.int(0) == 1 {
+		return true, nil
+	}
+	if r.int(1) == 0 {
+		return false, nil
+	}
+	var credits *[2]float64
+	if end, ok := r[2].(float64); ok {
+		credits = &[2]float64{0, end}
+	}
+	return !creditsReachEnd(f.Path, credits), nil
+}
+
 func (q *jobQueue) submit(
 	specs []engineJobSpec,
 ) (accepted []engineJobSpec, failed int) {
@@ -660,7 +733,7 @@ func (q *jobQueue) introJobs(seasons []int64, rerun bool) ([]engineJobSpec, erro
 			continue
 		}
 		res, err := query(
-			`SELECT 1 FROM markers WHERE season_key = ? LIMIT 1`, seasonKey(s))
+			`SELECT 1 FROM segments WHERE owner_key = ? LIMIT 1`, seasonKey(s))
 		if err != nil {
 			return nil, err
 		}
@@ -675,7 +748,7 @@ func (q *jobQueue) introJobs(seasons []int64, rerun bool) ([]engineJobSpec, erro
 	out := specs[:0]
 	for _, j := range specs {
 		res, err := query(
-			`SELECT 1 FROM intro_checked WHERE season_key = ? AND job_id = ?`,
+			`SELECT 1 FROM segments_checked WHERE owner_key = ? AND job_id = ?`,
 			j.Path, j.ID)
 		if err != nil {
 			return nil, err
@@ -708,8 +781,13 @@ func episodeSeasons(files []scan.File) ([]int64, error) {
 	return seasons, nil
 }
 
-// seasonJobs is one intro job for each season that has at least two files to
-// compare.
+// referenceCount is how many episodes of other seasons a season of one file
+// is compared with: enough for an opening or an ending shared across the series
+// to show, few enough that the job stays the size of a short season.
+const referenceCount = 4
+
+// seasonJobs is one intro job for each season with a file. A season of one
+// file is compared with episodes of the nearest other seasons, specials last.
 func seasonJobs(seasons []int64, rerun bool) ([]engineJobSpec, error) {
 	var out []engineJobSpec
 	for _, season := range seasons {
@@ -721,30 +799,50 @@ func seasonJobs(seasons []int64, rerun bool) ([]engineJobSpec, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(rows.Rows) < 2 {
-			continue
-		}
-		var paths []string
+		var paths, references []string
 		var size, mtime int64
-		for _, r := range rows.Rows {
-			p := row(r).str(0)
-			st, err := statHost(p)
-			if err != nil {
-				continue
+		readable := func(rows [][]any) []string {
+			var out []string
+			for _, r := range rows {
+				p := row(r).str(0)
+				st, err := statHost(p)
+				if err != nil {
+					continue
+				}
+				out = append(out, p)
+				size += st.size
+				mtime = max(mtime, st.mtimeNs)
 			}
-			paths = append(paths, p)
-			size += st.size
-			mtime = max(mtime, st.mtimeNs)
+			return out
 		}
-		if len(paths) < 2 {
+		paths = readable(rows.Rows)
+		if len(paths) == 0 {
 			continue
+		}
+		if len(paths) == 1 {
+			refs, err := query(
+				`SELECT vf.path FROM streamline_video_files vf
+				JOIN streamline_episodes e ON e.id = vf.episode_id
+				JOIN streamline_seasons se ON se.id = e.season_id
+				JOIN streamline_seasons own ON own.id = ?
+				WHERE se.series_id = own.series_id AND se.id != own.id
+					AND vf.missing = 0
+				ORDER BY se.number = 0, abs(se.number - own.number), e.number
+				LIMIT ?`, season, referenceCount)
+			if err != nil {
+				return nil, err
+			}
+			references = readable(refs.Rows)
 		}
 		out = append(out, engineJobSpec{
-			ID:    scan.JobID("intro", joinPaths(paths), size, mtime),
-			Kind:  "intro",
-			Path:  seasonKey(season),
-			Paths: paths,
-			Rerun: rerun,
+			ID: scan.JobID(
+				"intro", joinPaths(append(slices.Clip(paths), references...)),
+				size, mtime),
+			Kind:       "intro",
+			Path:       seasonKey(season),
+			Paths:      paths,
+			References: references,
+			Rerun:      rerun,
 		})
 	}
 	return out, nil
@@ -845,7 +943,16 @@ func dropDerived(path string, mediaID int64) error {
 	if err := exec(`DELETE FROM analysis WHERE path = ?`, path); err != nil {
 		return err
 	}
-	return exec(`DELETE FROM markers WHERE media_id = ?`, mediaID)
+	if err := exec(`DELETE FROM segments WHERE media_id = ?`, mediaID); err != nil {
+		return err
+	}
+	if err := exec(
+		`DELETE FROM theintrodb WHERE media_id = ?`,
+		mediaID,
+	); err != nil {
+		return err
+	}
+	return exec(`DELETE FROM segments_checked WHERE owner_key = ?`, fileKey(path))
 }
 
 type libraryFolder struct {
