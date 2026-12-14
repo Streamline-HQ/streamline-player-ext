@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-14
+
+### Added
+
+- choices: Keep each user's audio and subtitle choices per title, season and episode
+- backdrops: Give each episode a picture of its own, TVDB's or a frame the engine took
+
 ## [0.8.0] - 2026-12-01
 
 ### Added
@@ -192,6 +199,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - admin: Overview, streams, devices, restart and cache through the engine
 - account: Me.player_url, the web player where an app sends a person to approve a TV
 
+[0.9.0]: https://github.com/Streamline-HQ/streamline-player-ext/compare/v0.8.0..v0.9.0
 [0.8.0]: https://github.com/Streamline-HQ/streamline-player-ext/compare/v0.7.0..v0.8.0
 [0.7.0]: https://github.com/Streamline-HQ/streamline-player-ext/compare/v0.6.0..v0.7.0
 [0.6.0]: https://github.com/Streamline-HQ/streamline-player-ext/compare/v0.5.0..v0.6.0
