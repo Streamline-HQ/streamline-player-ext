@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -557,10 +558,11 @@ func storeMarkers(
 	id, seasonKey string, result json.RawMessage,
 ) ([]engineJobSpec, error) {
 	var found []struct {
-		Path    string      `json:"path"`
-		Intro   *[2]float64 `json:"intro"`
-		Credits *[2]float64 `json:"credits"`
-		Source  string      `json:"source"`
+		Path          string      `json:"path"`
+		Intro         *[2]float64 `json:"intro"`
+		Credits       *[2]float64 `json:"credits"`
+		Source        string      `json:"source"`
+		CreditsSource string      `json:"credits_source"`
 	}
 	if err := json.Unmarshal(result, &found); err != nil {
 		return nil, err
@@ -588,10 +590,12 @@ func storeMarkers(
 				return nil, err
 			}
 		}
+		// An engine before credits_source gives one source for both.
+		creditsSource := cmp.Or(f.CreditsSource, f.Source)
 		if !creditsReachEnd(f.Path, f.Credits) {
 			var hint []creditsCandidate
 			if f.Credits != nil {
-				hint = append(hint, creditsCandidate{*f.Credits, f.Source})
+				hint = append(hint, creditsCandidate{*f.Credits, creditsSource})
 			}
 			job, ok, err := creditsJob(
 				f.Path, engine.CreditsVersion, hint, asker, false)
@@ -606,7 +610,7 @@ func storeMarkers(
 			continue
 		}
 		err = insertSegment(
-			mediaID, segmentCredits, *f.Credits, f.Source, nil, seasonKey)
+			mediaID, segmentCredits, *f.Credits, creditsSource, nil, seasonKey)
 		if err != nil {
 			return nil, err
 		}
