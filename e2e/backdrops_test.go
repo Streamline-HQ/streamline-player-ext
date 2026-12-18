@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -133,7 +135,14 @@ var _ = Describe("backdrops", Label("e2e"), Ordered, func() {
 			ContainSubstring(`"start_ms":2000`),
 			BeEmpty(),
 		), "a known film keeps its answer, an unknown one an empty one")
-		Expect(backed.Providers.IntroDBAsked()).To(
+		// A season's episodes are asked about too, once its intro job is done.
+		films := slices.DeleteFunc(
+			backed.Providers.IntroDBAsked(),
+			func(q string) bool {
+				return !strings.HasPrefix(q, "tmdb_id=")
+			},
+		)
+		Expect(films).To(
 			ConsistOf("tmdb_id=1", "tmdb_id=2"), "each film is asked about once")
 	})
 
