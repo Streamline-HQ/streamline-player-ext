@@ -501,6 +501,9 @@ func heartbeat(c *call) sdk.Response {
 	); err != nil {
 		return internalError("saving watch state", err)
 	}
+	if err := showInResume(c.User.ID, s.mediaID); err != nil {
+		return internalError("saving watch state", err)
+	}
 	return sdk.Response{Status: http.StatusNoContent}
 }
 
