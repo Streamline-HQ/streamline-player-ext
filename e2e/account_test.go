@@ -285,6 +285,69 @@ var _ = Describe("account", Label("e2e"), Ordered, func() {
 		Expect(errorCode(raw)).To(Equal("invalid_request"))
 	})
 
+	It(
+		"hides a title from Continue Watching until it is marked or played again",
+		func() {
+			k := stack.SignInApp(stack.NewUser("hider"), "hider-app")
+			episode := firstVideoFile("episode_media_files")
+			path := "/watchstate/" + strconv.FormatInt(episode, 10)
+			type item struct {
+				MediaID  string  `json:"media_id"`
+				Position float64 `json:"position_seconds"`
+				Watched  bool
+				Hidden   bool
+			}
+			hidden := func() []item {
+				var list struct{ Items []item }
+				getJSON("/watchstate", key(k), &list)
+				return list.Items
+			}
+
+			// An episode that was only up next has no row: hiding gives it one, unstarted.
+			status, raw := call(
+				http.MethodPut,
+				path,
+				key(k),
+				map[string]bool{"hidden": true},
+			)
+			Expect(status).To(Equal(http.StatusOK), string(raw))
+			var w item
+			Expect(json.Unmarshal(raw, &w)).To(Succeed())
+			Expect(w.Hidden).To(BeTrue())
+			Expect(w.Watched).To(BeFalse())
+			Expect(w.Position).To(BeZero())
+			Expect(hidden()).To(HaveLen(1))
+			Expect(hidden()[0].Hidden).To(BeTrue())
+
+			status, _ = call(
+				http.MethodPut,
+				path,
+				key(k),
+				map[string]bool{"hidden": false},
+			)
+			Expect(status).To(Equal(http.StatusOK))
+			Expect(hidden()[0].Hidden).To(BeFalse())
+
+			// A mark of the media is a new look at the title: the hiding goes.
+			status, _ = call(
+				http.MethodPut,
+				path,
+				key(k),
+				map[string]bool{"hidden": true},
+			)
+			Expect(status).To(Equal(http.StatusOK))
+			status, _ = call(
+				http.MethodPut,
+				path,
+				key(k),
+				map[string]bool{"watched": true},
+			)
+			Expect(status).To(Equal(http.StatusOK))
+			Expect(hidden()[0].Hidden).To(BeFalse())
+			Expect(hidden()[0].Watched).To(BeTrue())
+		},
+	)
+
 	It("imports watch state for other users, the newest winning", func() {
 		adminKey := stack.SignInApp(stack.Admin, "account-import-app")
 		viewer := stack.NewUser("imported")

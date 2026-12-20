@@ -31,6 +31,13 @@ func init() {
 			PRIMARY KEY(user_id, media_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS watch_recent ON watch(user_id, updated_at)`,
+		// A title the user took out of Continue Watching: the mark sits on the
+		// media its card named, and goes with the next play or mark of it.
+		`CREATE TABLE IF NOT EXISTS resume_hidden(
+			user_id INTEGER NOT NULL,
+			media_id INTEGER NOT NULL,
+			PRIMARY KEY(user_id, media_id)
+		) WITHOUT ROWID`,
 	)
 	handleRoute(http.MethodGet, "/watchstate", Any, listWatchState)
 	handleRoute(http.MethodPut, "/watchstate/{mediaId}", Any, putWatchState)
@@ -38,7 +45,9 @@ func init() {
 }
 
 const watchColumns = `w.media_id, w.position, w.duration, w.watched,
-	w.updated_at, f.movie_id, f.episode_id, se.series_id, se.number`
+	w.updated_at, f.movie_id, f.episode_id, se.series_id, se.number,
+	EXISTS(SELECT 1 FROM resume_hidden h
+		WHERE h.user_id = w.user_id AND h.media_id = w.media_id)`
 
 const watchJoins = `FROM watch w
 	JOIN streamline_video_files f ON f.id = w.media_id
@@ -52,6 +61,9 @@ func watchItem(r row) map[string]any {
 		"duration_seconds": r[2],
 		"watched":          r.int(3) != 0,
 		"updated_at":       time.UnixMilli(r.int(4)).UTC().Format(watchTimeLayout),
+	}
+	if r.int(9) != 0 {
+		item["hidden"] = true
 	}
 	if r[5] != nil {
 		item["movie_id"] = r.int(5)
@@ -87,16 +99,20 @@ func putWatchState(c *call) sdk.Response {
 	}
 	var body struct {
 		Watched  *bool  `json:"watched"`
+		Hidden   *bool  `json:"hidden"`
 		Position *int64 `json:"position_seconds"`
 		Duration *int64 `json:"duration_seconds"`
 		At       string `json:"at"`
 	}
-	invalid := fail(http.StatusBadRequest, "invalid_request",
-		"The body must carry watched, or position_seconds, duration_seconds and at")
+	invalid := fail(
+		http.StatusBadRequest,
+		"invalid_request",
+		"The body must carry watched, or hidden, or position_seconds, duration_seconds and at",
+	)
 	if err := decodeBody(c, &body); err != nil {
 		return invalid
 	}
-	offline := body.Watched == nil
+	offline := body.Watched == nil && body.Hidden == nil
 	var at time.Time
 	if offline {
 		var ok bool
@@ -117,7 +133,12 @@ func putWatchState(c *call) sdk.Response {
 	}
 	if offline {
 		err = applyOffline(c.User.ID, mediaID, *body.Position, *body.Duration, at)
+	} else if body.Hidden != nil {
+		err = setResumeHidden(c.User.ID, mediaID, *body.Hidden)
 	} else {
+		if err := showInResume(c.User.ID, mediaID); err != nil {
+			return internalError("saving watch state", err)
+		}
 		err = exec(
 			`INSERT INTO watch(user_id, media_id, position, duration, watched,
 				updated_at)
@@ -142,6 +163,39 @@ func putWatchState(c *call) sdk.Response {
 		return fail(http.StatusNotFound, "not_found", "No such media")
 	}
 	return jsonOK(http.StatusOK, watchItem(res.Rows[0]))
+}
+
+// setResumeHidden takes the title this media belongs to out of Continue
+// Watching, or puts it back. Hiding makes the media's row the title's newest,
+// creating it unstarted for an episode that was only up next, so the client
+// reads the mark before any other row of the title. Progress is left alone.
+func setResumeHidden(userID uint32, mediaID int64, hidden bool) error {
+	if !hidden {
+		return showInResume(userID, mediaID)
+	}
+	if err := exec(
+		`INSERT INTO watch(user_id, media_id, position, duration, watched,
+			updated_at)
+		VALUES(?, ?, 0, 0, 0, ?)
+		ON CONFLICT(user_id, media_id) DO UPDATE SET
+			updated_at = excluded.updated_at`,
+		userID, mediaID, now().UnixMilli(),
+	); err != nil {
+		return err
+	}
+	return exec(
+		`INSERT OR IGNORE INTO resume_hidden(user_id, media_id) VALUES(?, ?)`,
+		userID, mediaID,
+	)
+}
+
+// showInResume drops the mark setResumeHidden left: every play or mark of the
+// media calls it, so a title comes back once it is watched again.
+func showInResume(userID uint32, mediaID int64) error {
+	return exec(
+		`DELETE FROM resume_hidden WHERE user_id = ? AND media_id = ?`,
+		userID, mediaID,
+	)
 }
 
 var offlineLayouts = []string{time.RFC3339Nano, "2006-01-02T15:04:05"}
@@ -193,8 +247,11 @@ func applyOffline(
 	if err != nil {
 		return err
 	}
-	_, err = saveNewer(userID, mediaID, position, duration, watched, at)
-	return err
+	written, err := saveNewer(userID, mediaID, position, duration, watched, at)
+	if err != nil || !written {
+		return err
+	}
+	return showInResume(userID, mediaID)
 }
 
 // saveNewer reports whether the state was written: one older than what the
