@@ -504,9 +504,11 @@ var _ = Describe("library reads", Label("e2e"), Ordered, func() {
 				Expect(resp.Body.Close()).To(Succeed())
 				return resp
 			}
+			//nolint:bodyclose // get closed the body before returning it
 			first := get("")
 			Expect(first.Header.Get("Last-Modified")).NotTo(BeEmpty())
 
+			//nolint:bodyclose // get closed the body before returning it
 			resp := get(first.Header.Get("Last-Modified"))
 			Expect(resp.StatusCode).To(Equal(http.StatusNotModified))
 			Expect(resp.Header.Get("Cache-Control")).

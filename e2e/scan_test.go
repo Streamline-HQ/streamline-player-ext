@@ -744,6 +744,7 @@ var _ = Describe("library comparison", Label("e2e"), Ordered, func() {
 		raw, err := os.ReadFile(old.Path)
 		Expect(err).NotTo(HaveOccurred())
 		fresh := filepath.Join(filepath.Dir(old.Path), "replacement.mkv")
+		//nolint:gosec // G703: fresh sits beside a seeded fixture in the test library
 		Expect(os.WriteFile(fresh, raw, 0o644)).To(Succeed())
 		Expect(os.Remove(old.Path)).To(Succeed())
 		_, err = stack.Core.Exec(
@@ -791,6 +792,7 @@ var _ = Describe("library comparison", Label("e2e"), Ordered, func() {
 		raw, err := os.ReadFile(old.Path)
 		Expect(err).NotTo(HaveOccurred())
 		fresh := filepath.Join(filepath.Dir(old.Path), "behind-cursor.mkv")
+		//nolint:gosec // G703: fresh sits beside a seeded fixture in the test library
 		Expect(os.WriteFile(fresh, raw, 0o644)).To(Succeed())
 		Expect(os.Remove(old.Path)).To(Succeed())
 		var cols []string
