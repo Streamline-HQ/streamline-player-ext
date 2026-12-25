@@ -343,14 +343,16 @@ var _ = Describe("library comparison", Label("e2e"), Ordered, func() {
 			`INSERT INTO segments(media_id, kind, start, end, source, owner_key)
 			VALUES(?, 'intro', 3, 7.5, 'chapters', 'season:e2e'),
 				(?, 'credits', 40, 50, 'signal', 'season:e2e'),
-				(?, 'credits', 20, 30, 'signal', 'season:e2e')`,
-			episode.FileID, episode.FileID, episode.FileID,
+				(?, 'credits', 20, 30, 'signal', 'season:e2e'),
+				(?, 'scene', 44, 48, 'signal', 'season:e2e')`,
+			episode.FileID, episode.FileID, episode.FileID, episode.FileID,
 		)
 		DeferCleanup(extExec, `DELETE FROM segments WHERE owner_key = 'season:e2e'`)
 		var tracks struct {
 			Markers struct {
 				Intro   *[2]float64  `json:"intro"`
 				Credits [][2]float64 `json:"credits"`
+				Scenes  [][2]float64 `json:"scenes"`
 			} `json:"markers"`
 		}
 		getJSON(
@@ -360,6 +362,7 @@ var _ = Describe("library comparison", Label("e2e"), Ordered, func() {
 		Expect(tracks.Markers.Intro).NotTo(BeNil())
 		Expect(*tracks.Markers.Intro).To(Equal([2]float64{3, 7.5}))
 		Expect(tracks.Markers.Credits).To(Equal([][2]float64{{20, 30}, {40, 50}}))
+		Expect(tracks.Markers.Scenes).To(Equal([][2]float64{{44, 48}}))
 
 		film := stack.Seeded.Movies[0]
 		getJSON(

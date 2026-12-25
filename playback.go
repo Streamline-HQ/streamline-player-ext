@@ -34,7 +34,9 @@ var sessionIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // probes it itself.
 var (
 	analysisSource = func(string) (json.RawMessage, bool) { return nil, false }
-	markersSource  = func(int64) (*[2]float64, [][2]float64) { return nil, [][2]float64{} }
+	markersSource  = func(int64) fileMarkers {
+		return fileMarkers{Credits: [][2]float64{}, Scenes: [][2]float64{}}
+	}
 )
 
 func init() {
@@ -690,13 +692,12 @@ func mediaTracks(c *call) sdk.Response {
 	if len(a.Video) > 0 {
 		video = a.Video[0]
 	}
-	intro, credits := markersSource(f.ID)
 	return jsonOK(http.StatusOK, map[string]any{
 		"preparing": subs.State == "queued" || subs.State == "running",
 		"container": a.Container,
 		"video":     video,
 		"chapters":  nonNil(a.Chapters),
-		"markers":   map[string]any{"intro": intro, "credits": credits},
+		"markers":   markersSource(f.ID),
 		"audio":     nonNil(a.Audio),
 		"subtitles": subtitles,
 		"fonts":     fonts,

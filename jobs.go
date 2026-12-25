@@ -253,9 +253,15 @@ func analysisFor(path string) (json.RawMessage, bool) {
 	return read()
 }
 
-// markersFor is the intro span and the credits spans, in order, stored for a
-// file.
-func markersFor(mediaID int64) (intro *[2]float64, credits [][2]float64) {
+// fileMarkers is what the contract calls a file's markers, its spans in order.
+type fileMarkers struct {
+	Intro   *[2]float64  `json:"intro"`
+	Credits [][2]float64 `json:"credits"`
+	// Scenes play under the credits.
+	Scenes [][2]float64 `json:"scenes"`
+}
+
+func markersFor(mediaID int64) fileMarkers {
 	read := func() (sdk.SQLResult, bool) {
 		res, err := query(
 			`SELECT kind, start, end, owner_key FROM segments
@@ -267,25 +273,27 @@ func markersFor(mediaID int64) (intro *[2]float64, credits [][2]float64) {
 		collectJobs(collectBatch)
 		res, _ = read()
 	}
+	m := fileMarkers{Credits: [][2]float64{}, Scenes: [][2]float64{}}
 	var own, season [][2]float64
 	for _, r := range res.Rows {
 		s := [2]float64{libFloat(row(r)[1]), libFloat(row(r)[2])}
 		switch {
 		case row(r).str(0) == segmentIntro:
-			intro = &s
+			m.Intro = &s
+		case row(r).str(0) == segmentScene:
+			m.Scenes = append(m.Scenes, s)
 		case strings.HasPrefix(row(r).str(3), fileKeyPrefix):
 			own = append(own, s)
 		default:
 			season = append(season, s)
 		}
 	}
-	credits = [][2]float64{}
 	if len(own) > 0 {
-		credits = append(credits, own...)
+		m.Credits = append(m.Credits, own...)
 	} else {
-		credits = append(credits, season...)
+		m.Credits = append(m.Credits, season...)
 	}
-	return intro, credits
+	return m
 }
 
 const collectBatch = 8
@@ -514,6 +522,7 @@ func storeAnalysis(path string, result json.RawMessage) error {
 const (
 	segmentIntro   = "intro"
 	segmentCredits = "credits"
+	segmentScene   = "scene"
 )
 
 // liveFileID is the file the record holds at path now, and false when it holds
@@ -710,6 +719,8 @@ func storeCredits(id, path string, result json.RawMessage) error {
 			Source     string     `json:"source"`
 			Confidence float64    `json:"confidence"`
 		} `json:"credits"`
+		// An engine before credits version 2 finds none.
+		Scenes [][2]float64 `json:"scenes"`
 	}
 	if err := json.Unmarshal(result, &found); err != nil {
 		return err
@@ -720,14 +731,20 @@ func storeCredits(id, path string, result json.RawMessage) error {
 	}
 	owner := fileKey(path)
 	if err := exec(
-		`DELETE FROM segments WHERE media_id = ? AND kind = ? AND owner_key = ?`,
-		mediaID, segmentCredits, owner,
+		`DELETE FROM segments WHERE media_id = ? AND owner_key = ?`,
+		mediaID, owner,
 	); err != nil {
 		return err
 	}
 	for _, c := range found.Credits {
 		err := insertSegment(
 			mediaID, segmentCredits, c.Span, c.Source, &c.Confidence, owner)
+		if err != nil {
+			return err
+		}
+	}
+	for _, s := range found.Scenes {
+		err := insertSegment(mediaID, segmentScene, s, "signal", nil, owner)
 		if err != nil {
 			return err
 		}
