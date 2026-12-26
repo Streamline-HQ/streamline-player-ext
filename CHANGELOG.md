@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.1] - 2026-12-26
+
+### Fixed
+
+- Check again what an older engine found, a season's comparison included
+
 ## [0.12.0] - 2026-12-26
 
 ### Added
@@ -227,6 +233,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - admin: Overview, streams, devices, restart and cache through the engine
 - account: Me.player_url, the web player where an app sends a person to approve a TV
 
+[0.12.1]: https://github.com/Streamline-HQ/streamline-player-ext/compare/v0.12.0..v0.12.1
 [0.12.0]: https://github.com/Streamline-HQ/streamline-player-ext/compare/v0.11.0..v0.12.0
 [0.11.0]: https://github.com/Streamline-HQ/streamline-player-ext/compare/v0.10.0..v0.11.0
 [0.10.0]: https://github.com/Streamline-HQ/streamline-player-ext/compare/v0.9.0..v0.10.0
