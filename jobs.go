@@ -43,7 +43,7 @@ func init() {
 		)`,
 		`CREATE INDEX IF NOT EXISTS segments_owner ON segments(owner_key)`,
 		// Which job a season or a file was last checked with, even when it
-		// found nothing, and the engine's credits version for a file's job.
+		// found nothing, and the engine's credits version at that time.
 		`CREATE TABLE IF NOT EXISTS segments_checked(
 			owner_key TEXT PRIMARY KEY,
 			job_id TEXT NOT NULL,
@@ -624,7 +624,7 @@ func storeMarkers(
 			return nil, err
 		}
 	}
-	return follow, markChecked(seasonKey, id, 0)
+	return follow, markChecked(seasonKey, id, engine.CreditsVersion)
 }
 
 // creditsEndSlack is how close to a file's end credits count as running to

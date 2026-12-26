@@ -741,6 +741,104 @@ var _ = Describe("library comparison", Label("e2e"), Ordered, func() {
 		Expect(storedIntros(seasonKey)).To(Equal(want), scanDump)
 	})
 
+	It("checks again, once, what an older engine found", func() {
+		film, ep := stack.Seeded.Movies[0], stack.Seeded.Episodes[0]
+		other := stack.Seeded.Movies[1]
+		seasonID, _ := seasonOf(ep)
+		seasonKey := "season:" + strconv.FormatInt(seasonID, 10)
+		startScan(map[string]string{})
+		waitScanned()
+		version := func(owner string) int {
+			db := stack.Ext()
+			defer db.Close()
+			var v int
+			ExpectWithOffset(1, db.QueryRow(
+				`SELECT version FROM segments_checked WHERE owner_key = ?`, owner,
+			).Scan(&v)).To(Succeed(), owner)
+			return v
+		}
+		current := version("file:" + film.Path)
+		Expect(current).To(BeNumerically(">", 0))
+		Expect(version(seasonKey)).To(Equal(current))
+
+		extExec(
+			`INSERT INTO watch(user_id, media_id, updated_at) VALUES(0, ?, ?)`,
+			ep.FileID, time.Now().UnixMilli(),
+		)
+		DeferCleanup(extExec, `DELETE FROM watch WHERE user_id = 0`)
+		extExec(`UPDATE segments_checked SET version = ?`, current-1)
+		extExec(
+			`INSERT INTO segments(media_id, kind, start, end, source, owner_key)
+			VALUES(?, 'intro', 1.25, 2.5, 'fingerprint', ?)`,
+			ep.FileID, seasonKey,
+		)
+		extExec(`DELETE FROM meta WHERE key = 'credits_compared'`)
+		extExec(`DELETE FROM jobs`)
+		touch := func(monitored bool) {
+			GinkgoHelper()
+			status, raw, err := stack.Do(
+				http.MethodPatch,
+				fmt.Sprintf("/api/v1/movies/%d", film.OwnerID),
+				stack.AdminToken,
+				map[string]any{"monitored": monitored},
+			)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(http.StatusOK), string(raw))
+		}
+		count := func(q string, args ...any) int {
+			GinkgoHelper()
+			db := stack.Ext()
+			defer db.Close()
+			var n int
+			Expect(db.QueryRow(q, args...).Scan(&n)).To(Succeed())
+			return n
+		}
+		began := time.Now().Unix()
+		DeferCleanup(touch, true)
+		touch(false)
+		for _, owner := range []string{
+			seasonKey, "file:" + ep.Path, "file:" + film.Path,
+			"file:" + other.Path,
+		} {
+			Eventually(version, time.Minute, 250*time.Millisecond).
+				WithArguments(owner).Should(Equal(current), scanDump)
+		}
+		Expect(count(
+			`SELECT count(*) FROM segments WHERE owner_key = ? AND start = 1.25`,
+			seasonKey,
+		)).To(BeZero(), "the season's old result is replaced")
+		Expect(count(
+			`SELECT count(*) FROM jobs WHERE kind NOT IN ('intro', 'credits')`,
+		)).To(BeZero(), "nothing else runs again")
+		Expect(other.FileID).To(BeNumerically("<", ep.FileID))
+		Expect(count(
+			`SELECT count(*) FROM jobs a JOIN jobs b ON a.rowid < b.rowid
+			WHERE a.kind = 'credits' AND a.path = ?
+				AND b.kind = 'credits' AND b.path = ?`,
+			ep.Path, other.Path,
+		)).To(Equal(1), "the series someone watches comes first")
+		Eventually(func() int {
+			return count(
+				`SELECT count(*) FROM scan_state
+				WHERE finished_at >= ? AND scope LIKE '%"full"%'`, began)
+		}, time.Minute, 250*time.Millisecond).Should(Equal(1), scanDump)
+
+		By("leaving it at that on the next change")
+		waitScanned()
+		extExec(`UPDATE segments_checked SET version = ? WHERE owner_key = ?`,
+			current-1, seasonKey)
+		DeferCleanup(extExec,
+			`UPDATE segments_checked SET version = ? WHERE owner_key = ?`,
+			current, seasonKey)
+		touch(true)
+		Eventually(func() int {
+			return count(
+				`SELECT count(*) FROM scan_state
+				WHERE finished_at IS NOT NULL AND scope LIKE '%"movies":[%'`)
+		}, time.Minute, 250*time.Millisecond).Should(Equal(1), scanDump)
+		Expect(version(seasonKey)).To(Equal(current - 1))
+	})
+
 	It("queues a replacement and drops the old analysis", func() {
 		old := stack.Seeded.Movies[len(stack.Seeded.Movies)-1]
 		DeferCleanup(restoreFile, old)

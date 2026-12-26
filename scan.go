@@ -325,10 +325,6 @@ func compare(scope scanScope, budget time.Duration) (done bool, err error) {
 	if err := registerScope(scope); err != nil {
 		return false, err
 	}
-	st, err := loadScanState()
-	if err != nil || st.finished() {
-		return err == nil, err
-	}
 	claimed, err := claimScan(budget)
 	if err != nil || !claimed {
 		return false, err
@@ -337,11 +333,19 @@ func compare(scope scanScope, budget time.Duration) (done bool, err error) {
 	q := newJobQueue()
 	deadline := now().Add(budget)
 	for {
-		if st, err = loadScanState(); err != nil {
+		st, err := loadScanState()
+		if err != nil {
 			return false, err
 		}
 		if st.finished() {
-			return true, nil
+			outdated, err := q.outdatedScope()
+			if err != nil || outdated.empty() {
+				return err == nil, err
+			}
+			if err := registerScope(outdated); err != nil {
+				return false, err
+			}
+			continue
 		}
 		last, err := comparePage(&st, q)
 		if err != nil {
@@ -355,7 +359,7 @@ func compare(scope scanScope, budget time.Duration) (done bool, err error) {
 			return false, err
 		}
 		if advanced && last {
-			return true, nil
+			continue
 		}
 		if !now().Before(deadline) {
 			return false, nil
@@ -380,6 +384,75 @@ func newJobQueue() *jobQueue {
 	h, q.reachable = readEngineState()
 	q.version, q.creditsVersion = h.AnalysisVersion, h.CreditsVersion
 	return q
+}
+
+// creditsComparedKey names the meta row that says for which credits version of
+// the engine the library was last compared because of it.
+const (
+	creditsComparedKey = "credits_compared"
+	watchedFirst       = 5
+)
+
+// outdatedScope is what to compare because the engine now finds intros and
+// credits better than when they were stored: once for each version, the series
+// watched last and then the whole library. It is empty when nothing is
+// outdated.
+func (q *jobQueue) outdatedScope() (scanScope, error) {
+	if !q.reachable || q.creditsVersion == 0 {
+		return scanScope{}, nil
+	}
+	res, err := query(
+		`SELECT ifnull((SELECT value FROM meta WHERE key = ?), ''),
+			EXISTS(SELECT 1 FROM segments_checked WHERE version < ?)`,
+		creditsComparedKey, q.creditsVersion)
+	if err != nil || len(res.Rows) == 0 {
+		return scanScope{}, err
+	}
+	whole := strconv.Itoa(q.creditsVersion)
+	watched := whole + ":watched"
+	reached := row(res.Rows[0]).str(0)
+	if reached == whole || row(res.Rows[0]).int(1) == 0 {
+		return scanScope{}, nil
+	}
+	if reached != watched {
+		scope, err := watchedSeries()
+		if err != nil {
+			return scanScope{}, err
+		}
+		if !scope.empty() {
+			return scope, keepCreditsCompared(watched)
+		}
+	}
+	return scanScope{Full: []string{"movies", "series"}}, keepCreditsCompared(whole)
+}
+
+func keepCreditsCompared(reached string) error {
+	return exec(
+		`INSERT INTO meta(key, value) VALUES(?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		creditsComparedKey, reached)
+}
+
+// watchedSeries is every episode of the few series somebody watched last.
+func watchedSeries() (scanScope, error) {
+	res, err := query(
+		`SELECT e.id FROM streamline_episodes e
+		JOIN streamline_seasons se ON se.id = e.season_id
+		WHERE se.series_id IN (
+			SELECT ws.series_id FROM watch w
+			JOIN streamline_video_files f ON f.id = w.media_id
+			JOIN streamline_episodes we ON we.id = f.episode_id
+			JOIN streamline_seasons ws ON ws.id = we.season_id
+			GROUP BY ws.series_id ORDER BY max(w.updated_at) DESC LIMIT ?)`,
+		watchedFirst)
+	if err != nil {
+		return scanScope{}, err
+	}
+	var scope scanScope
+	for _, r := range res.Rows {
+		scope.Episodes = append(scope.Episodes, row(r).int(0))
+	}
+	return scope.normalized(), nil
 }
 
 // Nanosecond times are past 2^53, so they cross the host as text.
@@ -530,7 +603,9 @@ func comparePage(st *scanState, q *jobQueue) (last bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	specs = append(append(specs, intro...), lostIntro...)
+	// A kept season goes ahead of its episodes' credits jobs: its intros are
+	// what an outdated comparison gets wrong most.
+	specs = slices.Concat(lostIntro, specs, intro)
 	accepted, failed := q.submit(specs)
 	st.errors += int64(failed)
 
@@ -712,7 +787,8 @@ func (q *jobQueue) submit(
 
 // introJobs is the intro job of each season, not looked at yet in this
 // comparison, that has no markers stored and was not checked with its files
-// as they are now; with rerun, of each season not looked at yet.
+// as they are now, or that was checked at an older credits version; with
+// rerun, of each season not looked at yet.
 //
 // ponytail: "not looked at yet" lasts one call, so a rerun season whose files
 // fall in pages of several calls is submitted once per call. The engine
@@ -722,7 +798,7 @@ func (q *jobQueue) introJobs(seasons []int64, rerun bool) ([]engineJobSpec, erro
 	if !q.reachable {
 		return nil, nil
 	}
-	var bare []int64
+	var bare, outdated []int64
 	for _, s := range seasons {
 		if q.seasons[s] {
 			continue
@@ -733,11 +809,17 @@ func (q *jobQueue) introJobs(seasons []int64, rerun bool) ([]engineJobSpec, erro
 			continue
 		}
 		res, err := query(
-			`SELECT 1 FROM segments WHERE owner_key = ? LIMIT 1`, seasonKey(s))
-		if err != nil {
+			`SELECT EXISTS(SELECT 1 FROM segments_checked
+					WHERE owner_key = ? AND version < ?),
+				EXISTS(SELECT 1 FROM segments WHERE owner_key = ?)`,
+			seasonKey(s), q.creditsVersion, seasonKey(s))
+		if err != nil || len(res.Rows) == 0 {
 			return nil, err
 		}
-		if len(res.Rows) == 0 {
+		switch r := row(res.Rows[0]); {
+		case r.int(0) == 1:
+			outdated = append(outdated, s)
+		case r.int(1) == 0:
 			bare = append(bare, s)
 		}
 	}
@@ -745,7 +827,10 @@ func (q *jobQueue) introJobs(seasons []int64, rerun bool) ([]engineJobSpec, erro
 	if err != nil || rerun {
 		return specs, err
 	}
-	out := specs[:0]
+	out, err := seasonJobs(outdated, true)
+	if err != nil {
+		return nil, err
+	}
 	for _, j := range specs {
 		res, err := query(
 			`SELECT 1 FROM segments_checked WHERE owner_key = ? AND job_id = ?`,
