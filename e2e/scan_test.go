@@ -2,9 +2,11 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -739,6 +741,50 @@ var _ = Describe("library comparison", Label("e2e"), Ordered, func() {
 		Expect(status).To(Equal(http.StatusOK), scanDump)
 		waitScanned()
 		Expect(storedIntros(seasonKey)).To(Equal(want), scanDump)
+	})
+
+	It("waits its turn while something else writes to the store", func() {
+		db := stack.Ext()
+		conn, err := db.Conn(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		write := func(stmt string) error {
+			_, err := conn.ExecContext(context.Background(), stmt)
+			return err
+		}
+		stop, stopped := make(chan struct{}), make(chan error, 1)
+		go func() {
+			for {
+				select {
+				case <-stop:
+					stopped <- nil
+					return
+				case <-time.After(20 * time.Millisecond):
+				}
+				if err := write(`BEGIN IMMEDIATE`); err != nil {
+					stopped <- err
+					return
+				}
+				time.Sleep(60 * time.Millisecond)
+				if err := errors.Join(
+					write(`UPDATE meta SET value = value WHERE key = 'schema'`),
+					write(`COMMIT`),
+				); err != nil {
+					stopped <- err
+					return
+				}
+			}
+		}()
+		DeferCleanup(func() {
+			close(stop)
+			Expect(<-stopped).To(Succeed())
+			Expect(conn.Close()).To(Succeed())
+			Expect(db.Close()).To(Succeed())
+			startScan(nil)
+			waitScanned()
+		})
+		for range 10 {
+			startScan(map[string]string{})
+		}
 	})
 
 	It("checks again, once, what an older engine found", func() {

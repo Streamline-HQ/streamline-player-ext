@@ -939,7 +939,9 @@ func apply(
 	changes []scan.Change,
 	queued []engineJobSpec,
 ) (err error) {
-	if err := exec(`BEGIN`); err != nil {
+	// It reads before it writes. SQLite refuses at once to turn a reader into a
+	// writer while something else writes, instead of waiting for its turn.
+	if err := exec(`BEGIN IMMEDIATE`); err != nil {
 		return err
 	}
 	defer func() {
