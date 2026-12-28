@@ -1,5 +1,3 @@
 {
-  "go": {
-    "1.27.5": "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k="
-  }
+  "go": {}
 }
